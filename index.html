@@ -1,0 +1,969 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#09090b" />
+  <title>RDK.PG — PlayGround Modular</title>
+  <meta name="description" content="Modular browser workbench for inspecting 3D, 2D, and audio assets from retro game disc formats using declarative configs and ES module parsers." />
+  <link rel="canonical" href="./" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="RDK.PG PlayGround" />
+  <meta property="og:locale" content="es_LA" />
+  <meta property="og:title" content="RDK.PG — PlayGround Modular" />
+  <meta property="og:description" content="Modular browser workbench for inspecting 3D, 2D, and audio assets from retro game disc formats using declarative configs and ES module parsers." />
+  <meta property="og:image" content="./icons/pwa-512x512.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:alt" content="RDK.PG — PlayGround Modular" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="RDK.PG — PlayGround Modular" />
+  <meta name="twitter:description" content="Modular browser workbench for inspecting 3D, 2D, and audio assets from retro game disc formats using declarative configs and ES module parsers." />
+  <meta name="twitter:image" content="./icons/pwa-512x512.png" />
+  <script id="rdk-jsonld" type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "RDK.PG PlayGround",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Web Browser",
+      "description": "Modular browser workbench for inspecting 3D, 2D, and audio assets from retro game disc formats using declarative configs and ES module parsers.",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+    }
+  </script>
+  <script>
+    (function () {
+      var recovering = false;
+      window.addEventListener('error', function (e) {
+        if (recovering) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        var target = e && e.target;
+        if (!target || (target.tagName !== 'SCRIPT' && target.tagName !== 'LINK')) return;
+        var src = target.src || target.href || '';
+        if (!src || src.indexOf(window.location.origin) !== 0) return;
+        if (!/\.(js|mjs|css)(\?|$)/i.test(src)) return;
+        try {
+          var now = Date.now();
+          var last = Number(sessionStorage.getItem('rdk_chunk_recover') || '0');
+          if (now - last < 15000) return;
+          recovering = true;
+          sessionStorage.setItem('rdk_chunk_recover', String(now));
+          if ('caches' in window) {
+            caches.keys().then(function (keys) {
+              return Promise.all(
+                keys
+                  .filter(function (k) { return k.indexOf('rdk-pg-') === 0 || k.indexOf('rdk-shell-') === 0; })
+                  .map(function (k) { return caches.delete(k); })
+              );
+            }).catch(function () {}).finally(function () {
+              var u = new URL(window.location.href);
+              u.searchParams.set('_rdk_v', String(now));
+              window.location.replace(u.toString());
+            });
+          } else {
+            var u = new URL(window.location.href);
+            u.searchParams.set('_rdk_v', String(now));
+            window.location.replace(u.toString());
+          }
+        } catch (err) {}
+      }, true);
+    })();
+  </script>
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var language = 'es';
+      try {
+        var savedLanguage = localStorage.getItem('rdk.pg.language');
+        var browserLanguage = (navigator.language || 'es').toLowerCase();
+        language = ['en', 'es', 'pt-BR'].includes(savedLanguage)
+          ? savedLanguage
+          : browserLanguage.startsWith('pt') ? 'pt-BR' : browserLanguage.startsWith('en') ? 'en' : 'es';
+        var theme = localStorage.getItem('rdk.pg.theme');
+        var palette = localStorage.getItem('rdk.pg.palette');
+        var layout = localStorage.getItem('rdk.pg.layout');
+        var layoutSurface = localStorage.getItem('rdk.pg.layoutSurface');
+        root.dataset.theme = theme === 'light' ? 'light' : 'dark';
+        root.dataset.palette = ['amber', 'emerald', 'azure', 'graphite', 'bronze', 'crimson', 'deep-blue', 'pastel-pink', 'incandescent'].includes(palette) ? palette : 'amber';
+        root.dataset.layout = ['standard', 'adaptive', 'custom'].includes(layout) ? layout : 'standard';
+        root.dataset.layoutSurface = ['floating', 'docked'].includes(layoutSurface) ? layoutSurface : 'floating';
+      } catch (error) {
+        root.dataset.theme = 'dark';
+        root.dataset.palette = 'amber';
+        root.dataset.layout = 'standard';
+        root.dataset.layoutSurface = 'floating';
+        console.warn('Could not restore the initial RDK.PG appearance.', error);
+      }
+      root.lang = language;
+      root.classList.add('rdk-i18n-pending');
+    })();
+  </script>
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="RDK.PG" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/pwa-192x192.png" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" />
+  <link rel="stylesheet" href="./workbench.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.172.0/build/three.module.js",
+        "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.172.0/build/three.webgpu.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.172.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- SVG icon sprite injected by ./core/shellLoader.js from ./icons/sprite.svg -->
+
+  <header class="topbar">
+    <div class="brand">
+      <img class="brand-icon" src="./icons/icon.svg" alt="" aria-hidden="true" />
+      <div class="brand-info">
+        <span class="brand-title-rail" id="brand-title-rail">
+          <span class="brand-title" id="brand-title">PlayGround</span>
+        </span>
+        <div class="brand-progress is-idle" id="brand-progress" aria-hidden="true">
+          <span class="brand-progress-label" id="brand-progress-label" role="status" aria-live="polite"></span>
+          <div class="brand-progress-track" id="brand-progress-track" role="progressbar" data-i18n-aria-label="progress.label" aria-label="Progreso de carga" aria-valuemin="0" aria-valuemax="100">
+            <span class="brand-progress-fill" aria-hidden="true"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <button type="button" class="btn compact" id="btn-pwa-install" hidden data-i18n-title="pwa.install" data-i18n-aria-label="pwa.install" title="Instalar app" aria-label="Instalar app">
+        <svg class="ic"><use href="#i-download"/></svg>
+        <span class="btn-label" data-i18n="pwa.install">Instalar</span>
+      </button>
+      <button type="button" class="btn compact bso-top-btn" id="btn-bso-tray" data-i18n-title="audio.bsoTitle" data-i18n-aria-label="audio.bsoTitle" title="Banda Sonora (BSO)" aria-expanded="false">
+        <span class="bso-eq" id="bso-top-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="btn-label" data-i18n="audio.bsoBtn">BSO</span>
+      </button>
+      <button type="button" class="btn compact" id="btn-open-compat" data-i18n-title="compat.button" data-i18n-aria-label="compat.button" title="Compatibles" aria-label="Compatibles">
+        <svg class="ic"><use href="#i-layers"/></svg>
+        <span class="btn-label" data-i18n="compat.button">Compatibles</span>
+      </button>
+      <button type="button" class="btn compact icon-btn desktop-toggle" id="btn-toggle-left" data-i18n-title="insp.toggleLeft" data-i18n-aria-label="insp.toggleLeft" title="Panel" aria-label="Panel" aria-pressed="true" aria-controls="pane-left">
+        <svg class="ic"><use href="#i-sidebar-l"/></svg>
+      </button>
+      <button type="button" class="btn compact icon-btn desktop-toggle" id="btn-toggle-bottom" data-i18n-title="insp.toggleBottom" data-i18n-aria-label="insp.toggleBottom" title="Panel inferior" aria-label="Panel inferior" aria-pressed="false" aria-controls="bottom-dock">
+        <svg class="ic"><use href="#i-sidebar-b"/></svg>
+      </button>
+      <button type="button" class="btn compact icon-btn desktop-toggle" id="btn-toggle-right" data-i18n-title="insp.toggleRight" data-i18n-aria-label="insp.toggleRight" title="Inspector" aria-label="Inspector" aria-pressed="true" aria-controls="pane-right">
+        <svg class="ic"><use href="#i-sidebar-r"/></svg>
+      </button>
+      <button type="button" class="btn compact" id="btn-open-module" hidden data-i18n-title="nav.loadModule" data-i18n-aria-label="nav.loadModule" title="Cargar módulo" aria-label="Cargar módulo">
+        <svg class="ic"><use href="#i-plug"/></svg>
+        <span class="btn-label" data-i18n="nav.loadModule">Cargar módulo</span>
+      </button>
+      <button type="button" class="btn compact icon-btn" id="btn-theme-toggle" data-i18n-title="theme.toggle" data-i18n-aria-label="theme.toggle" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema claro/oscuro">
+        <svg class="ic" id="theme-toggle-icon"><use href="#i-sun"/></svg>
+      </button>
+      <select class="select compact" id="lang-picker" data-i18n-aria-label="language.selector" aria-label="Language">
+        <option value="es">ES</option>
+        <option value="en">EN</option>
+        <option value="pt-BR">PT-BR</option>
+      </select>
+      <button type="button" class="btn primary compact" id="btn-open-disc" data-i18n-title="nav.openDisc" data-i18n-aria-label="nav.openDisc" title="Cargar disco" aria-label="Cargar disco" aria-expanded="true" aria-controls="drop-overlay">
+        <svg class="ic"><use href="#i-folder"/></svg>
+        <span class="btn-label-always" data-i18n="nav.openDisc">Cargar disco</span>
+      </button>
+      <input type="file" id="disc-file-input" accept=".bin,.img,.iso,.plotbook.json,.plottranscript.json" hidden />
+    </div>
+  </header>
+
+  <div class="status-banner" id="status-banner" role="status" aria-live="polite">
+    <span id="status-banner-text"></span>
+    <button type="button" class="btn compact icon-btn" id="status-banner-close" aria-label="Close">
+      <svg class="ic"><use href="#i-x"/></svg>
+    </button>
+  </div>
+
+  <div class="drawer-backdrop" id="drawer-backdrop"></div>
+
+  <main class="workbench" id="workbench">
+    <aside class="pane pane-left rdk-hud-surface" id="pane-left" aria-label="Hierarchy">
+      <div class="sheet-handle" aria-hidden="true"><span></span></div>
+      <div class="pane-tabs" draggable="true" data-hud-drag-module="tree">
+        <span class="pane-tabs-title" data-i18n="nav.hierarchy">Jerarquía</span>
+        <button type="button" class="btn compact icon-btn dock-toggle pane-collapse-toggle drawer-close" id="btn-close-left" data-i18n-title="dock.collapse" data-i18n-aria-label="dock.collapse" title="Collapse panel" aria-label="Collapse panel">
+          <svg class="ic pane-close-icon"><use href="#i-x"/></svg><svg class="chev pane-collapse-icon"><use href="#i-chevron"/></svg>
+        </button>
+      </div>
+      <div class="pane-body" id="left-hierarchy">
+        <div class="hier-header">
+          <span class="hier-label" data-i18n="hier.openAsset">Escena / Asset activo</span>
+          <div class="hier-header-actions">
+            <span class="tree-meta" id="hier-count">0</span>
+            <button type="button" class="hier-action-btn" id="btn-hier-toggle-all" data-i18n-title="hier.expandAll" title="Desplegar todo" aria-label="Expand or collapse all" hidden>
+              <svg class="ic" id="hier-toggle-all-icon"><use href="#i-unfold"/></svg>
+            </button>
+          </div>
+        </div>
+        <input class="input tree-search" id="tree-filter" data-i18n-placeholder="search.placeholder" placeholder="Filtrar elementos..." />
+        <div class="tree-list" id="tree-list">
+          <div class="empty-state-inline" data-i18n="hier.empty">Abre un asset 3D, animación o nivel desde Assets para ver su jerarquía padre/hijo.</div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="splitter" id="split-left" role="separator" aria-orientation="vertical"></div>
+
+    <section class="center">
+      <div class="center-bar">
+        <div class="seg-group center-nav-desktop" data-rdk-scroll-tabs="md">
+          <button type="button" class="seg-btn active" data-center-tab="scene3d" aria-label="Scene">
+            <svg class="ic"><use href="#i-box"/></svg>
+            <span data-i18n="tab.scene3d">Escena</span>
+          </button>
+          <button type="button" class="seg-btn" data-center-tab="game" aria-label="Game">
+            <svg class="ic"><use href="#i-play"/></svg>
+            <span data-i18n="tab.game">Game</span>
+          </button>
+          <button type="button" class="seg-btn" data-center-tab="audio" aria-label="Audio">
+            <svg class="ic"><use href="#i-audio"/></svg>
+            <span data-i18n="tab.audio">Audio</span>
+          </button>
+          <button type="button" class="seg-btn" data-center-tab="video" aria-label="Video / UI">
+            <svg class="ic"><use href="#i-video"/></svg>
+            <span data-i18n="tab.video">Video / UI</span>
+          </button>
+          <button type="button" class="seg-btn" id="tab-btn-reader" data-center-tab="reader" aria-label="Reader / Transcript">
+            <svg class="ic"><use href="#i-book"/></svg>
+            <span id="tab-reader-label" data-i18n="tab.reader">Reader / Transcript</span>
+          </button>
+          <button type="button" class="seg-btn" id="tab-btn-meta" data-center-tab="meta" aria-label="Metadata" hidden>
+            <svg class="ic"><use href="#i-code"/></svg>
+            <span data-i18n="tab.meta">Metadatos</span>
+          </button>
+        </div>
+        <div class="hud-center-dock-tabs" id="hud-slot-center-tabs" data-hud-slot="center-tabs" data-hud-drop-zone="centerTabs"></div>
+        <div class="center-adaptive-controls" role="group" aria-label="Adaptive panel controls">
+          <div class="center-library-control-slot center-action-slot" id="hud-slot-center-library" data-hud-slot="center-library" role="tablist" aria-label="Library controls"></div>
+          <div class="center-action-slot" id="hud-slot-center-tools" data-hud-slot="center-tools"></div>
+          <div class="center-action-slot" id="hud-slot-center-tree" data-hud-slot="center-tree"></div>
+          <div class="center-action-slot" id="hud-slot-center-info" data-hud-slot="center-info"></div>
+        </div>
+      </div>
+
+      <div class="center-stage" id="center-stage">
+        <div class="drop-overlay" id="drop-overlay">
+          <div class="drop-card rdk-branding-overlay">
+            <div class="drop-emblem" aria-hidden="true">
+              <svg><use href="#i-disc"/></svg>
+            </div>
+            <h1 id="drop-title" data-i18n="drop.title">Suelta tu imagen de disco</h1>
+            <p id="drop-subtitle" data-i18n="drop.subtitle">Selecciona una imagen de disco (.bin/.iso) para comenzar.</p>
+            <div class="drop-branding-card" id="drop-branding-card" hidden>
+              <div class="drop-branding-art" id="drop-branding-art">RDK</div>
+              <div class="drop-branding-info">
+                <div class="drop-branding-title" id="drop-branding-title">—</div>
+                <div class="drop-branding-meta mono" id="drop-branding-meta">—</div>
+              </div>
+            </div>
+            <div class="drop-actions">
+              <form class="drop-url-form" id="drop-url-form" novalidate>
+                <div class="path-input-wrap" id="drop-url-wrap">
+                  <input type="text" class="input path-input" id="drop-url-input" inputmode="url" autocomplete="off" spellcheck="false" data-i18n-placeholder="drop.urlPlaceholder" data-i18n-aria-label="drop.urlLabel" placeholder="Pega aquí un enlace público" aria-label="Enlace al archivo" />
+                  <button type="button" class="path-clear-btn" id="btn-drop-url-clear" hidden aria-label="Clear">
+                    <svg class="ic"><use href="#i-x"/></svg>
+                  </button>
+                  <button type="submit" class="btn primary compact path-go-btn" id="btn-drop-url-go" hidden data-i18n="drop.openUrl">Abrir</button>
+                </div>
+              </form>
+              <button type="button" class="btn primary" id="btn-drop-choose">
+                <svg class="ic"><use href="#i-folder"/></svg>
+                <span data-i18n="drop.choose">Seleccionar archivo</span>
+              </button>
+            </div>
+            <p class="drop-source-hint" data-i18n="drop.sourceHint">Para abrir un archivo de tu equipo, selecciónalo o arrástralo aquí. También puedes pegar un enlace público.</p>
+          </div>
+        </div>
+
+        <div class="view-panel active" id="view-scene3d" data-scene-mode="3d">
+          <div class="scene-view-bar" id="scene-view-bar">
+            <div class="seg-group scene-mode-switch" role="group" aria-label="Scene dimension">
+              <button type="button" class="seg-btn active" data-scene-mode-btn="3d" data-i18n="scene.mode3d">3D</button>
+              <button type="button" class="seg-btn" data-scene-mode-btn="2d" data-i18n="scene.mode2d">2D</button>
+            </div>
+            <div class="scene-aspect-wrap" role="group" data-i18n-aria-label="scene.aspectLabel" aria-label="Aspect ratio">
+              <span class="scene-aspect-label" data-i18n="scene.aspectLabel">Vista</span>
+              <div class="seg-group scene-aspect-switch">
+                <button type="button" class="seg-btn active" data-scene-aspect-btn="free" data-i18n="scene.aspectFree">Libre</button>
+                <button type="button" class="seg-btn" data-scene-aspect-btn="4:3" data-i18n="scene.aspect43">4:3</button>
+                <button type="button" class="seg-btn" data-scene-aspect-btn="16:9" data-i18n="scene.aspect169">16:9</button>
+              </div>
+            </div>
+          </div>
+          <div class="scene-frame-stage" id="scene-frame-stage" data-aspect="free">
+            <div class="scene-frame" id="scene-frame">
+              <div class="vp-canvas-wrap" id="vp-mount">
+            <div class="vp-top-hud">
+              <div class="vp-hud-meta">
+                <span class="hud-text" id="hud-renderer">Renderer: —</span>
+                <span class="hud-text hud-selection" id="hud-selection">—</span>
+              </div>
+              <div class="vp-mode-hud" id="viewport-mode-bar" aria-label="Render mode">
+                <button type="button" class="vp-mode-btn active" data-render-mode="textured" data-i18n="view.textured">Texturizado</button>
+                <button type="button" class="vp-mode-btn" data-render-mode="flat" data-i18n="view.flat">Plano</button>
+                <button type="button" class="vp-mode-btn" data-render-mode="normals" data-i18n="view.normals">Normales</button>
+                <button type="button" class="vp-mode-btn" data-render-mode="wireframe" data-i18n="view.wireframe">Malla</button>
+                <button type="button" class="vp-mode-btn vp-mode-icon" id="btn-vp-hud-slide" data-i18n-title="view.hudSlide" title="HUD rápido" aria-label="Toggle quick HUD" aria-pressed="false">
+                  <svg class="ic"><use href="#i-sliders"/></svg>
+                </button>
+                <button type="button" class="vp-mode-btn vp-mode-icon" id="btn-vp-pip" data-i18n-title="view.pipToggle" title="Picture-in-Picture" aria-label="Toggle Picture-in-Picture" aria-pressed="false">
+                  <svg class="ic"><use href="#i-pip"/></svg>
+                </button>
+                <button type="button" class="vp-mode-btn vp-mode-icon" id="btn-vp-share" data-i18n-title="share.button" title="Compartir / Embed" aria-label="Share or embed">
+                  <svg class="ic"><use href="#i-share"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- RDK Hub Edge-Slide HUD Overlay -->
+            <aside class="vp-slide-hud rdk-hud-surface" id="vp-slide-hud" aria-hidden="true">
+              <div class="vp-slide-head">
+                <div class="vp-slide-title-wrap">
+                  <span class="vp-slide-title" id="vp-slide-title" data-i18n="view.hudSlideTitle">HUD de escena</span>
+                  <span class="vp-slide-sub mono" id="vp-slide-sub">—</span>
+                </div>
+                <button type="button" class="btn compact icon-btn" id="btn-vp-hud-close" aria-label="Close">
+                  <svg class="ic"><use href="#i-x"/></svg>
+                </button>
+              </div>
+              <div class="vp-slide-body">
+                <div class="vp-slide-group">
+                  <span class="vp-slide-kicker" data-i18n="insp.selection">Selección actual</span>
+                  <div class="insp-kv-list" id="vp-slide-kv"></div>
+                </div>
+                <div class="vp-slide-group">
+                  <span class="vp-slide-kicker">Viewport 3D</span>
+                  <label class="check-row"><input type="checkbox" id="hud-opt-grid" checked /> <span data-i18n="view.grid">Rejilla</span></label>
+                  <label class="check-row"><input type="checkbox" id="hud-opt-bbox" /> <span data-i18n="view.bbox">Bounding Box</span></label>
+                  <label class="check-row"><input type="checkbox" id="hud-opt-wire" /> <span data-i18n="view.wireOverlay">Wire Overlay</span></label>
+                </div>
+                <div class="vp-slide-group">
+                  <span class="vp-slide-kicker" data-i18n="view.hudSlide">HUD rápido</span>
+                  <div class="vp-slide-actions-grid">
+                    <button type="button" class="btn compact" id="hud-btn-pip">
+                      <svg class="ic"><use href="#i-pip"/></svg>
+                      <span data-i18n="view.pip">PiP</span>
+                    </button>
+                    <button type="button" class="btn compact" id="hud-btn-reset">
+                      <svg class="ic"><use href="#i-refresh"/></svg>
+                      <span data-i18n="view.resetCam">Reiniciar</span>
+                    </button>
+                    <button type="button" class="btn compact" id="hud-btn-meta" hidden>
+                      <svg class="ic"><use href="#i-code"/></svg>
+                      <span data-i18n="tab.meta">Metadatos</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            <div class="vp-cam-strip" aria-label="Camera views">
+              <button type="button" class="cam-chip" data-cam-preset="front" data-i18n="view.camFront" data-i18n-title="view.camFrontTip" title="Vista frontal (1)">Frente</button>
+              <button type="button" class="cam-chip" data-cam-preset="side" data-i18n="view.camSide" data-i18n-title="view.camSideTip" title="Vista lateral (2)">Lateral</button>
+              <button type="button" class="cam-chip" data-cam-preset="top" data-i18n="view.camTop" data-i18n-title="view.camTopTip" title="Vista superior (3)">Superior</button>
+              <span class="cam-chip-sep" aria-hidden="true"></span>
+              <button type="button" class="cam-chip" id="btn-reset-cam" data-i18n="view.resetCam" data-i18n-title="view.resetCamTip" title="Reiniciar cámara en el área libre (R)">Reiniciar</button>
+            </div>
+
+            <svg class="vp-axes" id="vp-axes" viewBox="-40 -40 80 80" aria-hidden="true">
+              <line id="ax-x" x1="0" y1="0" x2="24" y2="0" stroke="#f87171" stroke-width="2" stroke-linecap="round"/>
+              <line id="ax-y" x1="0" y1="0" x2="0" y2="-24" stroke="#34d399" stroke-width="2" stroke-linecap="round"/>
+              <line id="ax-z" x1="0" y1="0" x2="-12" y2="12" stroke="#60a5fa" stroke-width="2" stroke-linecap="round"/>
+              <text id="tx-x" x="29" y="3" fill="#f87171" font-size="9" font-weight="600" text-anchor="middle">X</text>
+              <text id="tx-y" x="0" y="-29" fill="#34d399" font-size="9" font-weight="600" text-anchor="middle">Y</text>
+              <text id="tx-z" x="-16" y="18" fill="#60a5fa" font-size="9" font-weight="600" text-anchor="middle">Z</text>
+              <circle cx="0" cy="0" r="2.2" fill="#e2e8f0"/>
+            </svg>
+
+              </div>
+
+              <div class="vp2d-scene-wrap" id="vp-mount-2d" hidden>
+                <div class="vp2d-scene-stage" id="vp-scene2d-stage"></div>
+                <div class="vp2d-scene-empty" id="vp-scene2d-empty">
+                  <span data-i18n="scene.empty2d">Selecciona una imagen, textura o sprite desde Assets para verlo en Escena 2D.</span>
+                </div>
+                <div class="vp2d-scene-hud" id="vp-scene2d-hud">
+                  <span class="vp2d-scene-readout mono" id="vp-scene2d-pixel" data-i18n="img.pixelHint">Pasa el dedo o cursor para leer píxel · Pellizca para zoom</span>
+                  <div class="vp2d-scene-actions">
+                    <div class="seg-group">
+                      <button type="button" class="seg-btn active" data-scene2d-zoom="fit" data-i18n="img.zoomFit">Ajustar</button>
+                      <button type="button" class="seg-btn" data-scene2d-zoom="1">1×</button>
+                      <button type="button" class="seg-btn" data-scene2d-zoom="2">2×</button>
+                      <button type="button" class="seg-btn" data-scene2d-zoom="4">4×</button>
+                    </div>
+                    <label class="check-row vp2d-pixel-toggle"><input type="checkbox" id="scene2d-pixel" checked /> <span data-i18n="img.pixelated">Nítido (pixel)</span></label>
+                    <button type="button" class="btn compact" id="btn-scene2d-modal" disabled data-i18n="scene.openModal">Modal</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="view-panel" id="view-game">
+          <div class="scene-view-bar">
+            <span class="game-bar-title" data-i18n="game.title">Canvas de ejecución</span>
+            <div class="scene-aspect-wrap" role="group" data-i18n-aria-label="scene.aspectLabel" aria-label="Aspect ratio">
+              <span class="scene-aspect-label" data-i18n="scene.aspectLabel">Vista</span>
+              <div class="seg-group scene-aspect-switch">
+                <button type="button" class="seg-btn active" data-scene-aspect-btn="free" data-i18n="scene.aspectFree">Libre</button>
+                <button type="button" class="seg-btn" data-scene-aspect-btn="4:3" data-i18n="scene.aspect43">4:3</button>
+                <button type="button" class="seg-btn" data-scene-aspect-btn="16:9" data-i18n="scene.aspect169">16:9</button>
+              </div>
+            </div>
+          </div>
+          <div class="scene-frame-stage" id="game-frame-stage" data-aspect="free">
+            <div class="scene-frame game-frame" id="game-frame">
+              <canvas id="game-canvas" class="game-canvas" aria-label="Game canvas"></canvas>
+              <div class="game-empty-state" id="game-empty-state">
+                <svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>
+                <p data-i18n="game.empty">Canvas reservado para la ejecución de Game. La escena 2D y 3D se inspecciona desde la pestaña Escena.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="view-panel" id="view-audio">
+          <div class="media-scroll" id="audio-container">
+            <details class="group-box" open>
+              <summary>
+                <span class="summary-title" data-i18n="audio.xaTitle">Pistas de audio XA</span>
+                <button type="button" class="btn compact" id="btn-scan-xa" data-i18n="audio.scanXa">Escanear pistas XA</button>
+              </summary>
+              <div id="xa-list"></div>
+            </details>
+            <details class="group-box" open>
+              <summary>
+                <span class="summary-title" data-i18n="audio.sfxTitle">Bancos SPU ADPCM (.SGD / .SMP)</span>
+                <span class="tree-meta" id="sfx-count">0</span>
+              </summary>
+              <div id="sfx-list"></div>
+            </details>
+          </div>
+        </div>
+
+        <div class="view-panel" id="view-video">
+          <div class="media-scroll" id="video-container">
+            <div class="media-browser-layout">
+              <aside class="media-browser-sidebar" aria-label="Media sources">
+                <details class="group-box" open>
+                  <summary>
+                    <span class="summary-title" data-i18n="video.strTitle">Videos FMV (.STR)</span>
+                    <span class="tree-meta" id="video-str-meta">0</span>
+                  </summary>
+                  <div id="video-str-list"></div>
+                </details>
+                <details class="group-box" open>
+                  <summary>
+                    <span class="summary-title" data-i18n="video.bsTitle">Pantallas Bitstream (.BS)</span>
+                    <span class="tree-meta" id="video-bs-meta">—</span>
+                  </summary>
+                  <div id="video-bs-list"></div>
+                </details>
+                <details class="group-box" open>
+                  <summary>
+                    <span class="summary-title" data-i18n="video.demoTitle">Scripts / Input (Demo)</span>
+                    <span class="tree-meta" id="video-demo-meta">—</span>
+                  </summary>
+                  <div id="video-demo-list"></div>
+                </details>
+              </aside>
+              <section class="media-browser-stage" id="video-media-stage" aria-label="Media viewer"></section>
+            </div>
+          </div>
+        </div>
+
+        <div class="view-panel" id="view-reader">
+          <div class="media-scroll" id="reader-container"></div>
+        </div>
+
+        <div class="view-panel" id="view-meta">
+          <div class="media-scroll">
+            <div class="meta-studio">
+              <div class="meta-hero" id="meta-hero"></div>
+              <div class="seg-group meta-subtabs" role="tablist" aria-label="Metadata studio tabs" data-rdk-scroll-tabs="md">
+                <button type="button" class="seg-btn active" data-meta-subtab="summary" data-i18n="meta.subSummary">Resumen / Branding</button>
+                <button type="button" class="seg-btn" data-meta-subtab="graph" data-i18n="meta.subGraph">Graph de dependencias</button>
+                <button type="button" class="seg-btn" data-meta-subtab="table" data-i18n="meta.subTable">Tabla de assets</button>
+                <button type="button" class="seg-btn" data-meta-subtab="raw" data-i18n="meta.subRaw">Manifiesto JSON</button>
+              </div>
+              <div id="meta-studio-body"></div>
+            </div>
+          </div>
+        </div>
+        <div class="hud-center-dock-view" id="hud-slot-center-dock-view" data-hud-slot="center-dock-view" hidden></div>
+      </div>
+
+      <!-- Collapsible Tabbed Bottom Dock: Assets | Animation -->
+      <div class="bottom-dock collapsed rdk-hud-surface" id="bottom-dock" hidden>
+        <div class="dock-resizer" id="dock-resizer" role="separator" aria-orientation="horizontal" aria-label="Resize bottom dock"></div>
+        <div class="dock-bar" role="tablist" aria-label="Viewport tools">
+          <div class="dock-tabs" id="bottom-dock-tabs" data-rdk-scroll-tabs="sm">
+            <button type="button" class="dock-tab" data-dock-tab="assets" draggable="true" data-hud-drag-module="library" role="tab" aria-selected="false" aria-label="Assets" disabled>
+              <svg class="ic"><use href="#i-grid"/></svg>
+              <span data-i18n="dock.assets">Assets</span>
+            </button>
+            <button type="button" class="dock-tab" data-dock-tab="anim" draggable="true" data-hud-drag-module="anim" role="tab" aria-selected="false" aria-label="Animation" disabled>
+              <svg class="ic"><use href="#i-play"/></svg>
+              <span data-i18n="dock.animation">Animación</span>
+            </button>
+            <button type="button" class="dock-tab" data-dock-tab="timeline" draggable="true" data-hud-drag-module="timeline" role="tab" aria-selected="false" aria-label="Timeline" disabled>
+              <svg class="ic"><use href="#i-timeline"/></svg>
+              <span data-i18n="dock.timeline">Timeline</span>
+            </button>
+          </div>
+          <button type="button" class="dock-toggle dock-fullscreen-toggle" id="btn-dock-fullscreen" data-i18n-title="dock.fullscreen" title="Maximize assets panel" aria-label="Maximize assets panel" aria-pressed="false" hidden>
+            <svg class="ic"><use href="#i-maximize"/></svg>
+          </button>
+          <button type="button" class="dock-toggle" id="btn-dock-toggle" data-i18n-title="dock.collapse" title="Contraer panel" aria-label="Toggle dock">
+            <svg class="chev"><use href="#i-chevron"/></svg>
+          </button>
+        </div>
+
+        <div class="dock-body" id="dock-body">
+          <div class="dock-body-inner" id="bottom-dock-content">
+          <div class="dock-pane dock-assets-pane" data-dock-pane="assets" hidden>
+            <div class="assets-split">
+              <aside class="assets-library-pane" aria-label="Containers">
+                <div class="assets-library-head">
+                  <span class="assets-library-title" data-i18n="assets.containers">Contenedores</span>
+                  <span class="tree-meta" id="assets-library-total">0</span>
+                </div>
+                <div class="assets-library-tree" id="assets-library-tree"></div>
+              </aside>
+              <div class="assets-explorer-pane">
+                <div class="sub-toolbar assets-toolbar">
+                  <div class="seg-group assets-filter-group" data-rdk-scroll-tabs="sm">
+                    <button type="button" class="seg-btn active" data-asset-filter="all" data-i18n="assets.all">Todo</button>
+                    <button type="button" class="seg-btn" data-asset-filter="model3d" data-i18n="assets.models">3D</button>
+                    <button type="button" class="seg-btn" data-asset-filter="anim3d" data-i18n="assets.anim">Anim</button>
+                    <button type="button" class="seg-btn" data-asset-filter="level" data-i18n="assets.levels">Niveles</button>
+                    <button type="button" class="seg-btn" data-asset-filter="image" data-i18n="assets.images">Imágenes</button>
+                    <button type="button" class="seg-btn" data-asset-filter="ui" data-i18n="assets.ui">UI</button>
+                    <button type="button" class="seg-btn" data-asset-filter="video" data-i18n="assets.video">Videos</button>
+                    <button type="button" class="seg-btn" data-asset-filter="script" data-i18n="assets.scripts">Scripts</button>
+                    <button type="button" class="seg-btn" data-asset-filter="audio" data-i18n="assets.audio">Audio</button>
+                    <button type="button" class="seg-btn" data-asset-filter="transcript" data-i18n="assets.transcripts">Transcripciones</button>
+                    <button type="button" class="seg-btn" data-asset-filter="note" data-i18n="assets.notes">Notas</button>
+                  </div>
+                  <div class="assets-controls-row">
+                    <span class="assets-source mono" id="assets-source-label">Resources · 0</span>
+                    <input class="input sub-search" id="img-search" data-i18n-placeholder="search.placeholder" placeholder="Filtrar elementos..." />
+                    <div class="assets-density-wrap">
+                      <label class="assets-density-label" for="asset-density" data-i18n="assets.density">Tamaño</label>
+                      <input type="range" id="asset-density" class="density-slider" min="88" max="240" step="8" value="144" aria-label="Thumbnail density" />
+                    </div>
+                    <div class="seg-group assets-view-toggle">
+                      <button type="button" class="seg-btn active" data-asset-view="grid" data-i18n-title="assets.grid" title="Cuadrícula" aria-label="Grid view">
+                        <svg class="ic"><use href="#i-grid"/></svg>
+                      </button>
+                      <button type="button" class="seg-btn" data-asset-view="list" data-i18n-title="assets.list" title="Lista" aria-label="List view">
+                        <svg class="ic"><use href="#i-list"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div class="media-scroll dock-assets-scroll"><div class="img-grid" id="img-grid"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dock-pane" data-dock-pane="anim" hidden>
+            <div class="anim-deck" id="anim-deck">
+              <div class="anim-playback-row">
+                <button type="button" class="btn primary compact" id="anim-toggle" data-i18n="insp.pause">Pausar</button>
+                <div class="anim-fps-controls">
+                  <label class="anim-fps-label" for="anim-fps" data-i18n="insp.fps">FPS</label>
+                  <select class="select compact anim-fps-select" id="anim-fps" aria-label="FPS" disabled></select>
+                  <label class="check-row anim-manual-fps-toggle"><input type="checkbox" id="anim-manual-fps" /> <span data-i18n="insp.manualFps">Manual</span></label>
+                </div>
+              </div>
+              <div class="anim-scrub-row">
+                <span class="anim-scrub-title" data-i18n="insp.frame">Frame</span>
+                <div class="anim-scrub-wrap">
+                  <input type="range" id="anim-scrubber" min="0" max="0" value="0" aria-label="Animation frame" />
+                </div>
+                <span class="anim-frame-pill mono" id="anim-frame-label">0 / 0</span>
+              </div>
+              <div class="anim-deck-m3a" id="anim-deck-m3a">
+                <label class="anim-m3a-field" id="m3a-expression-wrap" hidden><span data-i18n="insp.expression">Expresión (M3A)</span><select class="select compact" id="m3a-expression"></select></label>
+                <label class="anim-m3a-field"><span data-i18n="insp.eyes">Ojos (M3A)</span><select class="select compact" id="m3a-eyes"></select></label>
+                <label class="anim-m3a-field"><span data-i18n="insp.mouth">Boca (M3A)</span><select class="select compact" id="m3a-mouth"></select></label>
+                <div class="anim-m3a-tracks" id="m3a-track-controls"></div>
+                <label class="check-row"><input type="checkbox" id="m3a-autoblink" checked /> <span data-i18n="insp.autoBlink">Auto-parpadeo</span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="dock-pane" data-dock-pane="timeline" hidden>
+            <div class="action-timeline-deck">
+              <div class="action-timeline-toolbar">
+                <label class="timeline-input-field timeline-state-field">
+                  <span data-i18n="timeline.statePreset">Selector state</span>
+                  <select class="input compact" id="timeline-state-select" aria-label="Selector state"></select>
+                </label>
+                <button type="button" class="btn primary compact" id="timeline-toggle" data-i18n="timeline.play">Play timeline</button>
+                <label class="check-row timeline-loop-input">
+                  <input type="checkbox" id="timeline-loop" />
+                  <span data-i18n="timeline.loop">Loop preview</span>
+                </label>
+              </div>
+              <fieldset class="action-timeline-editor" disabled>
+                <legend data-i18n="timeline.editorDisabled">Manual state editor (disabled)</legend>
+                <div class="action-timeline-editor-fields">
+                  <label class="timeline-input-field">
+                    <span data-i18n="timeline.movement">Movement metric</span>
+                    <input class="input compact" type="number" step="1" id="timeline-movement" value="0" />
+                  </label>
+                  <label class="check-row timeline-linked-input">
+                    <input type="checkbox" id="timeline-linked-actor" />
+                    <span data-i18n="timeline.linkedInput">Linked actor (actor+368)</span>
+                  </label>
+                  <label class="timeline-input-field timeline-window-field">
+                    <span data-i18n="timeline.window">Preview ticks</span>
+                    <input class="input compact" type="number" id="timeline-window" value="1" />
+                  </label>
+                  <button type="button" class="btn compact" id="timeline-set-key" data-i18n="timeline.setKey">Set state at playhead</button>
+                  <button type="button" class="btn compact" id="timeline-remove-key" data-i18n="timeline.removeKey">Remove key</button>
+                </div>
+              </fieldset>
+              <div class="action-timeline-readout">
+                <span id="timeline-readout" class="mono"></span>
+                <span id="timeline-source" class="timeline-source mono"></span>
+              </div>
+              <div class="action-timeline-note" data-i18n="timeline.scope">USA selector presets; this does not run the full GAME.OVL interpreter.</div>
+              <div class="action-timeline-ruler" id="timeline-ruler"></div>
+              <div class="action-timeline-tracks" id="timeline-tracks"></div>
+              <div class="timeline-scrub-row">
+                <span class="timeline-tick-label" data-i18n="timeline.tick">Tick</span>
+                <input type="range" id="timeline-scrubber" min="0" max="119" value="0" aria-label="Timeline playhead" />
+                <span class="timeline-tick-pill mono" id="timeline-tick-label">0 / 119</span>
+              </div>
+            </div>
+          </div>
+
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="hud-reopen-rail hud-reopen-rail-left" id="hud-reopen-rail-left" aria-label="Collapsed left panels" hidden></div>
+    <section class="hud-layout-slot hud-layout-column" id="hud-slot-left-side" data-hud-slot="leftSide" data-hud-drop-zone="leftSide"></section>
+    <section class="hud-layout-slot hud-layout-column" id="hud-slot-left-column" data-hud-slot="left-column">
+      <div class="hud-layout-slot" id="hud-slot-main" data-hud-slot="main" data-hud-drop-zone="main"></div>
+      <div class="hud-reopen-strip" id="hud-left-bottom-reopen" hidden>
+        <button type="button" class="hud-reopen-card" id="btn-reopen-tools" data-i18n-aria-label="layout.reopenTools" aria-label="Anim / Timeline">
+          <svg class="ic"><use href="#i-play"/></svg><span data-i18n="layout.reopenTools">Anim / Timeline</span>
+        </button>
+      </div>
+      <section class="hud-layout-slot adaptive-tools-dock collapsed" id="hud-slot-left-bottom" data-hud-slot="left-bottom" data-hud-drop-zone="leftBottom">
+        <div class="dock-resizer" id="tools-resizer" role="separator" aria-orientation="horizontal" aria-label="Resize animation and timeline panel"></div>
+        <div class="dock-bar" role="toolbar" aria-label="Animation and timeline panel">
+          <div class="hud-slot-tabs dock-tabs" id="hud-slot-left-bottom-tabs" data-hud-slot="left-bottom-tabs" data-rdk-scroll-tabs="sm" role="tablist" aria-label="Animation and timeline"></div>
+          <button type="button" class="dock-toggle" id="btn-tools-dock-toggle" data-i18n-title="dock.expand" title="Expand panel" aria-label="Toggle animation and timeline panel" aria-expanded="false">
+            <svg class="chev"><use href="#i-chevron"/></svg>
+          </button>
+        </div>
+        <div class="hud-slot-content dock-body-inner" id="hud-slot-left-bottom-content" data-hud-slot="left-bottom-content"></div>
+      </section>
+    </section>
+    <div class="splitter hud-col-splitter" id="split-adaptive-cols" role="separator" aria-orientation="vertical" aria-label="Resize side column"></div>
+    <section class="hud-layout-slot hud-layout-column" id="hud-slot-right-column" data-hud-slot="right-column">
+      <section class="hud-layout-slot" id="hud-slot-right-top" data-hud-slot="right-top">
+        <div class="hud-layout-slot hud-right-subslot" id="hud-slot-right-top-a" data-hud-slot="rightTopA" data-hud-drop-zone="rightTopA"></div>
+        <div class="splitter hud-pair-splitter" id="split-right-top" role="separator" aria-orientation="vertical" aria-label="Resize hierarchy and inspector"></div>
+        <div class="hud-layout-slot hud-right-subslot" id="hud-slot-right-top-b" data-hud-slot="rightTopB" data-hud-drop-zone="rightTopB"></div>
+      </section>
+      <div class="hud-reopen-strip" id="hud-right-bottom-reopen" hidden>
+        <button type="button" class="hud-reopen-card" id="btn-reopen-library" data-i18n-aria-label="layout.reopenLibrary" aria-label="Library">
+          <svg class="ic"><use href="#i-grid"/></svg><span data-i18n="layout.reopenLibrary">Library</span>
+        </button>
+      </div>
+      <section class="hud-layout-slot" id="hud-slot-right-bottom" data-hud-slot="right-bottom" data-hud-drop-zone="rightBottom"></section>
+    </section>
+    <div class="hud-reopen-rail" id="hud-reopen-rail" aria-label="Collapsed panels" hidden>
+      <button type="button" class="hud-reopen-card" id="btn-adaptive-open-left" data-i18n-aria-label="nav.hierarchy" aria-label="Hierarchy">
+        <svg class="ic"><use href="#i-tree"/></svg><span data-i18n="nav.treeShort">Tree</span>
+      </button>
+      <button type="button" class="hud-reopen-card" id="btn-adaptive-open-right" data-i18n-aria-label="nav.inspector" aria-label="Inspector">
+        <svg class="ic"><use href="#i-info"/></svg><span data-i18n="nav.inspShort">Info</span>
+      </button>
+    </div>
+    <section class="hud-layout-slot" id="hud-slot-portrait-tools" data-hud-slot="portrait-tools"></section>
+    <div class="hud-layout-slot" id="hud-slot-library-notch" data-hud-slot="library-notch"></div>
+
+    <div class="splitter" id="split-right" role="separator" aria-orientation="vertical"></div>
+
+    <aside class="pane pane-right rdk-hud-surface" id="pane-right" aria-label="Inspector and settings">
+      <div class="sheet-handle" aria-hidden="true"><span></span></div>
+      <div class="pane-tabs pane-tabs-underline" draggable="true" data-hud-drag-module="info">
+        <div class="pane-tabs-track" role="tablist" data-rdk-scroll-tabs="sm">
+          <button type="button" class="pane-tab active" data-right-tab="inspector" data-i18n="nav.inspector">Inspector</button>
+          <button type="button" class="pane-tab" data-right-tab="textures" data-i18n="nav.textures">Texturas</button>
+          <button type="button" class="pane-tab" data-right-tab="settings" data-i18n="nav.settings">Ajustes</button>
+        </div>
+        <button type="button" class="btn compact icon-btn dock-toggle pane-collapse-toggle drawer-close" id="btn-close-right" data-i18n-title="dock.collapse" data-i18n-aria-label="dock.collapse" title="Collapse panel" aria-label="Collapse panel">
+          <svg class="ic pane-close-icon"><use href="#i-x"/></svg><svg class="chev pane-collapse-icon"><use href="#i-chevron"/></svg>
+        </button>
+      </div>
+      <div class="pane-tab-stage">
+        <div class="pane-body pane-tab-pane active" id="inspector-body" data-right-pane="inspector" aria-hidden="false">
+        <details class="insp-section" open>
+          <summary><span data-i18n="insp.session">Sesión activa</span><svg class="chev"><use href="#i-chevron"/></svg></summary>
+          <div class="insp-grid" id="insp-session"></div>
+        </details>
+        <details class="insp-section" open id="insp-selection-box">
+          <summary><span data-i18n="insp.selection">Selección actual</span><svg class="chev"><use href="#i-chevron"/></svg></summary>
+          <div class="insp-grid" id="insp-selection"></div>
+        </details>
+        <details class="insp-section" open id="insp-level-box" hidden>
+          <summary><span data-i18n="insp.level">Nivel / Portales WEC</span><svg class="chev"><use href="#i-chevron"/></svg></summary>
+          <div class="insp-grid" id="insp-level"></div>
+        </details>
+        <details class="insp-section" id="insp-export-box">
+          <summary><span data-i18n="export.title">Exportar / Editor</span><svg class="chev"><use href="#i-chevron"/></svg></summary>
+          <div class="insp-grid">
+            <div class="kv"><span class="k" data-i18n="export.modeLabel">Modo</span><span class="v" id="editor-mode-label" data-i18n="export.modeReadOnly">Lectura + Export</span></div>
+            <div class="export-row">
+              <button type="button" class="btn compact" id="btn-export-glb">
+                <svg class="ic"><use href="#i-download"/></svg>
+                <span data-i18n="export.glb">GLB (texturas)</span>
+              </button>
+              <button type="button" class="btn compact" id="btn-export-obj">
+                <svg class="ic"><use href="#i-download"/></svg>
+                <span data-i18n="export.obj">OBJ+MTL (.zip)</span>
+              </button>
+            </div>
+            <div class="export-row">
+              <button type="button" class="btn compact" id="btn-export-json">
+                <svg class="ic"><use href="#i-code"/></svg>
+                <span data-i18n="export.json">Meta JSON</span>
+              </button>
+              <div class="undo-group">
+                <button type="button" class="btn compact" id="btn-editor-undo" disabled data-i18n="export.undo">Deshacer</button>
+                <button type="button" class="btn compact" id="btn-editor-redo" disabled data-i18n="export.redo">Rehacer</button>
+              </div>
+            </div>
+            <button type="button" class="btn compact" id="btn-share-embed">
+              <svg class="ic"><use href="#i-share"/></svg>
+              <span data-i18n="share.button">Compartir / Embed</span>
+            </button>
+          </div>
+        </details>
+      </div>
+      <div class="pane-body pane-tab-pane" id="right-textures" data-right-pane="textures" aria-hidden="true">
+        <details class="insp-section" open>
+          <summary><span data-i18n="nav.textures">Texturas</span><span class="tree-meta" id="tex-count">0</span></summary>
+          <div class="insp-grid">
+            <div class="tex-uv-control" id="tex-uv-control" hidden>
+              <label class="check-row" for="tex-uv-toggle">
+                <input type="checkbox" id="tex-uv-toggle" checked />
+                <span data-i18n="textures.uvOverlay">Show UV0 overlay</span>
+              </label>
+              <div class="tex-uv-hint" data-i18n="textures.uvHint">PSX models use one UV set; M3A changes appear on the active frame.</div>
+            </div>
+            <div class="tex-strip empty" id="tex-strip"></div>
+            <div class="empty-state-inline tex-empty-hint" id="tex-empty-hint" data-i18n="textures.empty">Selecciona un modelo .S3D o .M3D para ver sus texturas.</div>
+          </div>
+        </details>
+      </div>
+      <div class="pane-body pane-tab-pane" id="right-settings" data-right-pane="settings" aria-hidden="true">
+        <details class="insp-section" open>
+          <summary><span data-i18n="nav.project">Proyecto</span><svg class="chev"><use href="#i-chevron"/></svg></summary>
+          <div class="insp-grid">
+            <div class="insp-kv-list" id="settings-summary"></div>
+            <button type="button" class="btn compact" id="btn-open-custom-module">
+              <svg class="ic"><use href="#i-plug"/></svg>
+              <span data-i18n="cfg.customBtn">Cargar metadata / módulo propio</span>
+            </button>
+          </div>
+        </details>
+        <details class="insp-section" open>
+          <summary><span data-i18n="theme.settings">Tema y ambiente</span><svg class="chev"><use href="#i-chevron"/></svg></summary>
+          <div class="insp-grid">
+            <label class="kv"><span class="k" data-i18n="layout.label">Layout</span>
+              <select class="select compact" id="opt-layout-mode">
+                <option value="standard" data-i18n="layout.standard">Estándar</option>
+                <option value="adaptive" data-i18n="layout.adaptive">Adaptativo</option>
+                <option value="custom" data-i18n="layout.custom">Personalizado</option>
+              </select>
+            </label>
+            <label class="kv"><span class="k" data-i18n="layout.surface">Estilo de paneles</span>
+              <select class="select compact" id="opt-layout-surface">
+                <option value="floating" data-i18n="layout.surfaceFloating">Flotantes (tarjetas)</option>
+                <option value="docked" data-i18n="layout.surfaceDocked">Anclados (unidos)</option>
+              </select>
+            </label>
+            <details class="layout-docking-box" id="layout-docking-box">
+              <summary><span data-i18n="layout.dockingTitle">Ubicación de paneles y pestañas</span><svg class="chev"><use href="#i-chevron"/></svg></summary>
+              <div class="layout-docking-body">
+                <div class="hint-note" data-i18n="layout.dockingHint">Mueve paneles entre zonas o arrastra sus pestañas. Cualquier cambio pasa a Personalizado y se guarda automáticamente.</div>
+                <div class="layout-docking-grid" id="layout-docking-controls"></div>
+                <button type="button" class="btn compact" id="btn-layout-reset" data-i18n="layout.reset">Restablecer diseño</button>
+              </div>
+            </details>
+            <label class="kv"><span class="k" data-i18n="theme.palette">Paleta de color</span>
+              <select class="select compact" id="opt-palette">
+                <option value="amber" data-i18n="theme.palAmber">Naranja (Ámbar)</option>
+                <option value="emerald" data-i18n="theme.palEmerald">Verde (Esmeralda)</option>
+                <option value="azure" data-i18n="theme.palAzure">Azul (Cobalto)</option>
+                <option value="graphite" data-i18n="theme.palGraphite">Gris (Grafito)</option>
+                <option value="bronze" data-i18n="theme.palBronze">Bronce (Bronze)</option>
+                <option value="crimson" data-i18n="theme.palCrimson">Rojo acorazado</option>
+                <option value="deep-blue" data-i18n="theme.palDeepBlue">Azul petróleo / oscuro</option>
+                <option value="pastel-pink" data-i18n="theme.palPastelPink">Rosado pastel</option>
+                <option value="incandescent" data-i18n="theme.palIncandescent">Rojo incandescente / naranja</option>
+              </select>
+            </label>
+            <label class="kv"><span class="k" data-i18n="theme.tone">Tono de superficie</span>
+              <select class="select compact" id="opt-theme-tone">
+                <option value="dark" data-i18n="theme.toneDark">Oscuro</option>
+                <option value="dim" data-i18n="theme.toneDim">Intermedio (oscuro suave)</option>
+                <option value="soft-light" data-i18n="theme.toneSoftLight">Semiclaro (atenuado)</option>
+                <option value="light" data-i18n="theme.toneLight">Claro</option>
+              </select>
+            </label>
+            <label class="kv"><span class="k" data-i18n="theme.ambient">Fondo ambiental</span>
+              <select class="select compact" id="opt-ambient-preset">
+                <option value="palette" data-i18n="theme.ambientPalette">Seguir la paleta</option>
+                <option value="neutral" data-i18n="theme.ambientNeutral">Grafito neutro</option>
+                <option value="blue" data-i18n="theme.ambientBlue">Azul profundo</option>
+                <option value="jade" data-i18n="theme.ambientJade">Jade</option>
+                <option value="custom" data-i18n="theme.ambientCustom">Personalizado</option>
+              </select>
+            </label>
+            <label class="kv" id="ambient-stops-control"><span class="k" data-i18n="theme.ambientStops">Colores del degradado radial</span>
+              <select class="select compact" id="opt-ambient-stops">
+                <option value="1" data-i18n="theme.stops1">1 color</option>
+                <option value="2" data-i18n="theme.stops2">2 colores</option>
+                <option value="3" data-i18n="theme.stops3">3 colores</option>
+              </select>
+            </label>
+            <div class="theme-color-grid" id="ambient-color-grid">
+              <label class="theme-color-field"><span data-i18n="theme.center">Centro</span><input type="color" id="opt-ambient-color-1" value="#f59e0b"></label>
+              <label class="theme-color-field"><span data-i18n="theme.middle">Medio</span><input type="color" id="opt-ambient-color-2" value="#b45309"></label>
+              <label class="theme-color-field"><span data-i18n="theme.edge">Borde</span><input type="color" id="opt-ambient-color-3" value="#17100a"></label>
+            </div>
+            <div class="hint-note" data-i18n="theme.ambientHint">El degradado ambiental afecta el fondo del espacio de trabajo; el fondo del render 3D se configura aparte.</div>
+            <button type="button" class="btn compact" id="btn-import-plot-theme" hidden>
+              <svg class="ic"><use href="#i-book"/></svg>
+              <span data-i18n="theme.importPlotTheme">Importar tema PLOTSuite</span>
+            </button>
+            <div class="hint-note" id="plot-theme-hint" hidden data-i18n="theme.plotThemeHint">Applies a PLOTSuite theme to PlayGround's appearance; it does not enable transcript editing.</div>
+            <input type="file" id="plot-theme-file-input" accept=".plottheme.json" hidden />
+          </div>
+        </details>
+        <details class="insp-section" open>
+          <summary><span>Viewport 3D</span><svg class="chev"><use href="#i-chevron"/></svg></summary>
+          <div class="insp-grid">
+            <label class="check-row"><input type="checkbox" id="opt-doubleside" checked /> <span data-i18n="view.doubleSide">DoubleSide</span></label>
+            <label class="check-row"><input type="checkbox" id="opt-grid" checked /> <span data-i18n="view.grid">Rejilla</span></label>
+            <label class="check-row"><input type="checkbox" id="opt-bbox" /> <span data-i18n="view.bbox">Bounding Box</span></label>
+            <label class="check-row"><input type="checkbox" id="opt-wire-overlay" /> <span data-i18n="view.wireOverlay">Wire Overlay</span></label>
+            <label class="check-row"><input type="checkbox" id="opt-vertex-colors" checked /> <span data-i18n="view.vertexColors">Colores de vértice (si el módulo los entrega)</span></label>
+            <label class="kv"><span class="k" data-i18n="view.backdrop">Fondo del visor</span>
+              <select class="select compact" id="opt-backdrop">
+                <option value="auto" data-i18n="view.bgAuto">Seguir tema y ambiente</option>
+                <option value="dark" data-i18n="view.bgDark">Estudio oscuro</option>
+                <option value="slate" data-i18n="view.bgSlate">Grafito neutro</option>
+                <option value="light" data-i18n="view.bgLight">Estudio claro</option>
+              </select>
+            </label>
+            <label class="kv"><span class="k" data-i18n="view.renderer">Renderer gráfico</span>
+              <select class="select compact" id="opt-renderer">
+                <option value="webgl2" data-i18n="view.rendererWebgl2">WebGL2 (estable)</option>
+                <option value="webgpu" data-i18n="view.rendererWebgpu">WebGPU (mitigado)</option>
+                <option value="webgl-compat" data-i18n="view.rendererCompat">WebGL (bajo consumo / compat.)</option>
+              </select>
+            </label>
+            <label class="kv"><span class="k" data-i18n="view.hudOpacity">Opacidad HUD</span>
+              <input type="range" id="opt-hud-opacity" min="0.55" max="1" step="0.05" value="0.9" aria-label="HUD opacity" />
+            </label>
+            <label class="check-row"><input type="checkbox" id="opt-perf-solid" /> <span data-i18n="view.perfSolid">Superficies sólidas (sin blur)</span></label>
+            <label class="check-row"><input type="checkbox" id="opt-perf-no-anim" /> <span data-i18n="view.perfNoAnim">Reducir animaciones UI</span></label>
+          </div>
+        </details>
+        <details class="insp-section" open>
+          <summary><span data-i18n="runtime.title">Runtime / Red</span><svg class="chev"><use href="#i-chevron"/></svg></summary>
+          <div class="insp-grid">
+            <div class="insp-kv-list" id="runtime-summary"></div>
+            <div class="runtime-actions">
+              <button type="button" class="btn compact" id="btn-reload-modules">
+                <svg class="ic"><use href="#i-refresh"/></svg>
+                <span data-i18n="runtime.reloadModules">Recargar módulos / catálogos</span>
+              </button>
+              <button type="button" class="btn compact" id="btn-purge-cache">
+                <svg class="ic"><use href="#i-x"/></svg>
+                <span data-i18n="runtime.purgeCache">Limpiar caché y recargar</span>
+              </button>
+            </div>
+            <div class="hint-note" data-i18n="runtime.mpHint">Transporte P2P/WebRTC (Trystero, PeerJS, Yjs) documentado para módulos futuros.</div>
+          </div>
+        </details>
+        <details class="insp-section">
+          <summary><span data-i18n="experimental.title">Experimental</span><svg class="chev"><use href="#i-chevron"/></svg></summary>
+          <div class="insp-grid">
+            <label class="check-row">
+              <input type="checkbox" id="opt-experimental-plot" />
+              <span data-i18n="experimental.plotTools">Enable experimental PLOTSuite tools</span>
+            </label>
+            <div class="hint-note" data-i18n="experimental.plotHint">Shows experimental PLOTSuite editing tools and catalog entries. Transcript compatibility and Reader / Teleprompter remain available when off.</div>
+            <label class="check-row">
+              <input type="checkbox" id="opt-experimental-modules" />
+              <span data-i18n="experimental.modules">Enable experimental modules and configs</span>
+            </label>
+            <div class="hint-note" data-i18n="experimental.modulesHint">Enabled by default. Experimental configs and parser modules are available; this is separate from unlisted-disc probing.</div>
+            <label class="check-row">
+              <input type="checkbox" id="opt-uncatalogued-disc" />
+              <span data-i18n="experimental.uncataloguedDisc">Try unlisted disc (experimental)</span>
+            </label>
+            <div class="hint-note" data-i18n="experimental.uncataloguedDiscHint">Try a disc image with the active PSX/MIPS parser and config even if canMount rejects it. This does not bypass config, integrity, or parser mount checks; an active parser/config pair is required.</div>
+            <label class="check-row"><input type="checkbox" id="opt-dev-diag" /> <span data-i18n="view.devDiag">Developer diagnostics</span></label>
+            <div class="hint-note" data-i18n="experimental.devDiagHint">Shows technical details for troubleshooting. Keep this off during normal use.</div>
+          </div>
+        </details>
+      </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Mobile Bottom Navigation Bar (Portrait & compact viewports) -->
+  <nav class="mobile-nav" id="mobile-nav" aria-label="Primary navigation">
+    <button type="button" class="mnav-btn" data-mobile-action="left">
+      <svg class="ic"><use href="#i-tree"/></svg>
+      <span data-i18n="nav.treeShort">Árbol</span>
+    </button>
+    <button type="button" class="mnav-btn" data-mobile-action="dock-assets">
+      <svg class="ic"><use href="#i-grid"/></svg>
+      <span data-i18n="dock.assets">Assets</span>
+    </button>
+    <button type="button" class="mnav-btn" data-mobile-action="right">
+      <svg class="ic"><use href="#i-info"/></svg>
+      <span data-i18n="nav.inspShort">Info</span>
+    </button>
+  </nav>
+
+  <!-- Modal dialogs and floating trays injected by ./core/shellLoader.js from ./partials/modals.html -->
+  <div id="rdk-modals-root"></div>
+
+  <div class="offline-pill mono" id="offline-pill" role="status" aria-live="polite" hidden>
+    <span data-i18n="pwa.offline">Sin conexión — usando caché local</span>
+  </div>
+
+  <script type="module" src="./core/shellLoader.js"></script>
+</body>
+</html>

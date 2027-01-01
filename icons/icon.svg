@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="42%" r="55%">
+      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0c0e12" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="topFace" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <linearGradient id="leftFace" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e3a5f"/>
+      <stop offset="100%" stop-color="#111d2e"/>
+    </linearGradient>
+    <linearGradient id="rightFace" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f2942"/>
+      <stop offset="100%" stop-color="#0a1624"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="#0c0e12"/>
+  <rect width="512" height="512" rx="108" fill="url(#glow)"/>
+  <rect x="14" y="14" width="484" height="484" rx="96" fill="none" stroke="#242c3b" stroke-width="6"/>
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <polygon points="256,108 384,182 256,256 128,182" fill="url(#topFace)" stroke="#bae6fd" stroke-width="6"/>
+    <polygon points="128,182 256,256 256,404 128,330" fill="url(#leftFace)" stroke="#38bdf8" stroke-width="6"/>
+    <polygon points="384,182 256,256 256,404 384,330" fill="url(#rightFace)" stroke="#0284c7" stroke-width="6"/>
+    <line x1="256" y1="152" x2="256" y2="212" stroke="#e0f2fe" stroke-width="8" opacity="0.55"/>
+    <line x1="256" y1="256" x2="256" y2="404" stroke="#7dd3fc" stroke-width="6" opacity="0.8"/>
+  </g>
+</svg>

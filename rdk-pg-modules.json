@@ -1,0 +1,220 @@
+{
+  "schema": "rdk-pg-modules/v1",
+  "version": "2.2.17",
+  "playground_api_version": 2,
+  "buildHash": "rdk-pg-v99",
+  "coreHash": "shell-v99",
+  "notes": "Zero-build ES module manifest for GitHub Pages with strict PLAY (runtime) and PLOT (editor) separation. Hot-reloadable modules can be re-imported at runtime without reloading the entire page; core shell updates escalate cleanly to a full page reload.",
+  "externalContracts": {
+    "modulesRepo": "https://github.com/Naminave/RDK.PG.Modules",
+    "configsRepo": "https://github.com/Naminave/RDK.PG.Configs",
+    "pendingModules": [
+      "rdk-mp-webrtc (Trystero / PeerJS / Yjs P2P)"
+    ]
+  },
+  "modules": {
+    "pluginHost": {
+      "entry": "./core/pluginHost.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.3.0"
+    },
+    "cacheManager": {
+      "entry": "./core/cacheManager.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.1.0"
+    },
+    "moduleRegistry": {
+      "entry": "./core/moduleRegistry.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": false,
+      "version": "1.1.0"
+    },
+    "metaSync": {
+      "entry": "./core/metaSync.js",
+      "group": "meta",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.0.0"
+    },
+    "metaStudio": {
+      "entry": "./core/metaStudio.js",
+      "group": "meta",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.1.0"
+    },
+    "themeManager": {
+      "entry": "./core/themeManager.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.1.0"
+    },
+    "scrollableTabs": {
+      "entry": "./core/scrollableTabs.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.0.0"
+    },
+    "actionTimeline": {
+      "entry": "./core/actionTimeline.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.0.0"
+    },
+    "shellLoader": {
+      "entry": "./core/shellLoader.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": false,
+      "version": "1.0.0"
+    },
+    "pipPortal": {
+      "entry": "./core/pipPortal.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": false,
+      "version": "1.1.0"
+    },
+    "bsoWave": {
+      "entry": "./core/bsoWave.js",
+      "group": "media",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.1.0"
+    },
+    "mediaViews": {
+      "entry": "./core/mediaViews.js",
+      "group": "media",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.9.0"
+    },
+    "transcriptView": {
+      "entry": "./core/transcriptView.js",
+      "group": "media",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.0.0"
+    },
+    "previewRenderer": {
+      "entry": "./core/previewRenderer.js",
+      "group": "media",
+      "role": "play",
+      "hotReloadable": false,
+      "version": "1.2.0"
+    },
+    "viewport3d": {
+      "entry": "./core/viewport3d.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": false,
+      "version": "1.4.0"
+    },
+    "viewport2d": {
+      "entry": "./core/viewport2d.js",
+      "group": "media",
+      "role": "play",
+      "hotReloadable": false,
+      "version": "1.0.1"
+    },
+    "assetRegistry": {
+      "entry": "./runtime/assetRegistry.js",
+      "group": "runtime",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.5.0"
+    },
+    "sessionAdapter": {
+      "entry": "./runtime/sessionAdapter.js",
+      "group": "runtime",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.3.0"
+    },
+    "embedApi": {
+      "entry": "./runtime/embedApi.js",
+      "group": "runtime",
+      "role": "play",
+      "hotReloadable": false,
+      "version": "1.1.0"
+    },
+    "workerPool": {
+      "entry": "./runtime/workerPool.js",
+      "group": "runtime",
+      "role": "play",
+      "hotReloadable": false,
+      "version": "1.1.0"
+    },
+    "multiplayer": {
+      "entry": "./runtime/multiplayer.js",
+      "group": "runtime",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.0.0"
+    },
+    "experimentalMount": {
+      "entry": "./core/experimentalMount.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.0.0"
+    },
+    "audioPlayback": {
+      "entry": "./core/audioPlayback.js",
+      "group": "media",
+      "role": "play",
+      "hotReloadable": false,
+      "version": "1.0.0"
+    },
+    "materialAnimation": {
+      "entry": "./core/material_animation.js",
+      "group": "core",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.2.0"
+    },
+    "textureUvOverlay": {
+      "entry": "./core/texture_uv_overlay.js",
+      "group": "media",
+      "role": "play",
+      "hotReloadable": true,
+      "version": "1.0.0"
+    },
+    "mediaWorker": {
+      "entry": "./core/workers/mediaWorker.js",
+      "group": "media",
+      "role": "play",
+      "hotReloadable": false,
+      "version": "1.0.0"
+    },
+    "commandStack": {
+      "entry": "./editor/commandStack.js",
+      "group": "editor",
+      "role": "plot",
+      "hotReloadable": true,
+      "version": "1.0.0"
+    },
+    "editorBridge": {
+      "entry": "./editor/editorBridge.js",
+      "group": "editor",
+      "role": "plot",
+      "hotReloadable": true,
+      "version": "1.1.0"
+    },
+    "exporters": {
+      "entry": "./editor/exporters.js",
+      "group": "editor",
+      "role": "plot",
+      "hotReloadable": true,
+      "version": "1.2.0"
+    }
+  }
+}

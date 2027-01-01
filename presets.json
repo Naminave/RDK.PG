@@ -1,0 +1,23 @@
+{
+  "schema": "rdk-playground-presets/v1",
+  "configs_index_url": "https://naminave.github.io/RDK.PG.Configs/configs-index.json",
+  "parsers_base_url": "https://naminave.github.io/RDK.PG.Modules",
+  "presets": [
+    {
+      "id": "tom_and_jerry_house_trap",
+      "title": "Tom and Jerry in House Trap (PS1)",
+      "platform": "psx",
+      "parser_id": "psx-warthog",
+      "config_url": "https://naminave.github.io/RDK.PG.Configs/psx/tom_and_jerry_house_trap/config.json",
+      "parser_url": "https://naminave.github.io/RDK.PG.Modules/psx/index.js"
+    },
+    {
+      "id": "tiny_toon_pluckys_big_adventure",
+      "title": "Tiny Toon Adventures: Plucky's Big Adventure (PS1)",
+      "platform": "psx",
+      "parser_id": "psx-warthog",
+      "config_url": "https://naminave.github.io/RDK.PG.Configs/psx/tiny_toon_pluckys_big_adventure/config.json",
+      "parser_url": "https://naminave.github.io/RDK.PG.Modules/psx/index.js"
+    }
+  ]
+}

@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#09090b" />
+  <title>RDK.PG Embed</title>
+  <meta name="description" content="Lightweight standalone viewer for embedding RDK.PG 3D models, 2D textures, and audio tracks in blogs and websites." />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="RDK.PG PlayGround" />
+  <meta property="og:title" content="RDK.PG Embed" />
+  <meta property="og:description" content="Lightweight standalone viewer for embedding RDK.PG 3D models, 2D textures, and audio tracks in blogs and websites." />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="RDK.PG Embed" />
+  <meta name="twitter:description" content="Lightweight standalone viewer for embedding RDK.PG 3D models, 2D textures, and audio tracks in blogs and websites." />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="RDK.PG" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" />
+  <link rel="stylesheet" href="./workbench.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.172.0/build/three.module.js",
+        "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.172.0/build/three.webgpu.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.172.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body class="embed-shell">
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" width="0" height="0" aria-hidden="true" focusable="false">
+    <symbol id="i-box" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>
+    </symbol>
+    <symbol id="i-play" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <path d="M7 4.75a1 1 0 0 1 1.52-.85l11 6.75a1 1 0 0 1 0 1.7l-11 6.75A1 1 0 0 1 7 18.25V4.75Z"/>
+    </symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <rect x="6" y="4" width="4.2" height="16" rx="1"/><rect x="13.8" y="4" width="4.2" height="16" rx="1"/>
+    </symbol>
+    <symbol id="i-chev-l" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m15 18-6-6 6-6"/>
+    </symbol>
+    <symbol id="i-chev-r" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m9 18 6-6-6-6"/>
+    </symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 12a9 9 0 0 1 15.36-6.36L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.36 6.36L3 16"/><path d="M3 21v-5h5"/>
+    </symbol>
+    <symbol id="i-repeat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>
+    </symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+    </symbol>
+    <symbol id="i-volume-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>
+    </symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>
+    </symbol>
+    <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/><path d="M8 7h8"/><path d="M8 11h6"/>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+    </symbol>
+  </svg>
+
+  <main class="embed-root" id="embed-root">
+    <!-- 3D Viewport Stage -->
+    <section class="embed-stage active" id="embed-stage-3d">
+      <div class="vp-canvas-wrap" id="embed-vp3d"></div>
+    </section>
+
+    <!-- 2D Image Stage -->
+    <section class="embed-stage" id="embed-stage-2d">
+      <div class="embed-2d-wrap" id="embed-vp2d"></div>
+    </section>
+
+    <!-- Audio Stage -->
+    <section class="embed-stage embed-audio-stage" id="embed-stage-audio">
+      <div class="embed-audio-card audio-deck">
+        <audio id="embed-audio-el" preload="metadata" hidden></audio>
+        <div class="deck-top">
+          <div class="deck-info">
+            <span class="deck-title mono" id="embed-audio-title">Selecciona una pista</span>
+            <span class="deck-meta mono" id="embed-audio-meta"></span>
+          </div>
+        </div>
+        <div class="deck-wave-wrap embed-deck-wave-wrap" id="embed-deck-wave-wrap" role="slider" aria-label="Audio seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+          <canvas class="deck-wave" id="embed-deck-wave" width="600" height="44"></canvas>
+        </div>
+        <div class="deck-controls">
+          <div class="deck-transport">
+            <button type="button" class="btn compact icon-btn" id="embed-audio-prev" title="Pista anterior" aria-label="Pista anterior">
+              <svg class="ic"><use href="#i-chev-l"/></svg>
+            </button>
+            <button type="button" class="btn primary compact icon-btn deck-play-btn" id="embed-audio-play" title="Reproducir" aria-label="Reproducir">
+              <svg class="ic" id="embed-audio-play-icon"><use href="#i-play"/></svg>
+            </button>
+            <button type="button" class="btn compact icon-btn" id="embed-audio-next" title="Siguiente pista" aria-label="Siguiente pista">
+              <svg class="ic"><use href="#i-chev-r"/></svg>
+            </button>
+            <button type="button" class="btn compact icon-btn" id="embed-audio-loop" title="Bucle" aria-label="Bucle" aria-pressed="false">
+              <svg class="ic"><use href="#i-repeat"/></svg>
+            </button>
+            <div class="bso-vol-wrap">
+              <button type="button" class="btn compact icon-btn" id="embed-audio-mute" title="Silenciar" aria-label="Silenciar">
+                <svg class="ic" id="embed-audio-volume-icon"><use href="#i-volume"/></svg>
+              </button>
+              <input type="range" class="bso-vol-slider" id="embed-audio-volume" min="0" max="1" step="0.05" value="0.85" aria-label="Volumen" />
+            </div>
+          </div>
+          <span class="deck-time mono" id="embed-audio-time">0:00 / 0:00</span>
+        </div>
+        <div class="embed-audio-list-heading">
+          <span>Lista de pistas</span>
+          <span class="mono" id="embed-audio-counter">0 / 0</span>
+        </div>
+        <div class="bso-tray-tracks embed-audio-tracklist" id="embed-audio-tracklist" role="group" aria-label="Lista de pistas de audio" hidden></div>
+      </div>
+    </section>
+
+    <!-- Reader / Teleprompter Stage (PLOTSuite) -->
+    <section class="embed-stage" id="embed-stage-reader">
+      <div class="media-scroll" id="embed-reader-root"></div>
+    </section>
+
+    <!-- Video / STR Stage -->
+    <section class="embed-stage" id="embed-stage-video">
+      <div class="media-scroll" id="embed-video-root">
+        <div class="media-section">
+          <div class="section-head">
+            <h3 id="embed-video-heading">Videos (.STR)</h3>
+            <span class="section-meta" id="embed-video-meta"></span>
+          </div>
+          <div id="embed-video-str-list"></div>
+        </div>
+        <div id="embed-video-bs-meta" hidden></div>
+        <div id="embed-video-bs-list" hidden></div>
+        <div id="embed-video-demo-meta" hidden></div>
+        <div id="embed-video-demo-list" hidden></div>
+      </div>
+    </section>
+
+    <div class="embed-hud-top" id="embed-hud-top">
+      <div class="brand-progress embed-hud-progress is-idle" id="embed-header-progress" aria-hidden="true">
+        <span class="brand-progress-label" id="embed-header-progress-label" role="status" aria-live="polite"></span>
+        <div class="brand-progress-track" id="embed-header-progress-track" role="progressbar" aria-label="Progreso de carga" aria-valuemin="0" aria-valuemax="100">
+          <span class="brand-progress-fill" aria-hidden="true"></span>
+        </div>
+      </div>
+      <div class="embed-hud-controls" id="embed-hud-controls">
+        <div class="vp-mode-hud" id="embed-mode-bar" hidden>
+          <button type="button" class="vp-mode-btn active" data-embed-mode="textured">Tex</button>
+          <button type="button" class="vp-mode-btn" data-embed-mode="flat">Flat</button>
+          <button type="button" class="vp-mode-btn" data-embed-mode="normals">Norm</button>
+          <button type="button" class="vp-mode-btn" data-embed-mode="wireframe">Wire</button>
+          <button type="button" class="vp-mode-btn vp-mode-icon" id="embed-reset-cam" aria-label="Reset camera">
+            <svg class="ic"><use href="#i-refresh"/></svg>
+          </button>
+        </div>
+        <div class="vp-mode-hud" id="embed-2d-bar" hidden>
+          <button type="button" class="vp-mode-btn vp-mode-icon" id="embed-2d-prev" aria-label="Previous">
+            <svg class="ic"><use href="#i-chev-l"/></svg>
+          </button>
+          <span class="embed-counter mono" id="embed-2d-counter">0 / 0</span>
+          <button type="button" class="vp-mode-btn vp-mode-icon" id="embed-2d-next" aria-label="Next">
+            <svg class="ic"><use href="#i-chev-r"/></svg>
+          </button>
+          <div class="embed-2d-anim-group" id="embed-2d-anim-bar" hidden>
+            <button type="button" class="vp-mode-btn vp-mode-icon" id="embed-2d-anim-toggle" aria-label="Play / Pause sprite animation" aria-pressed="false">
+              <svg class="ic" id="embed-2d-anim-icon"><use href="#i-pause"/></svg>
+            </button>
+            <span class="embed-counter mono" id="embed-2d-anim-counter">1 / 1</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="embed-asset-caption" id="embed-asset-caption" hidden aria-live="polite">
+      <strong id="embed-asset-title"></strong>
+      <span id="embed-asset-description"></span>
+    </div>
+
+    <a class="embed-open-fab mono" id="embed-open-full" href="./index.html" target="_blank" rel="noopener noreferrer">Open ↗</a>
+
+    <!-- Empty / Waiting / Error Overlay -->
+    <div class="embed-empty" id="embed-empty">
+      <div class="embed-empty-card">
+        <svg class="embed-empty-ic"><use href="#i-box"/></svg>
+        <div class="embed-empty-title" id="embed-status-title">RDK.PG Embed</div>
+        <div class="embed-empty-sub" id="embed-status-sub">Drop a file or pass ?file= / postMessage</div>
+        <button type="button" class="btn compact primary" id="embed-choose-file">
+          <svg class="ic"><use href="#i-folder"/></svg>
+          <span>Select file</span>
+        </button>
+        <input type="file" id="embed-file-input" accept=".bin,.img,.iso,.json,.plotbook.json,.plottranscript.json,.png,.jpg,.jpeg,.webp,.gif,.bmp,.wav,.mp3,.ogg,.flac,.m4a" hidden />
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="./embed.js"></script>
+</body>
+</html>

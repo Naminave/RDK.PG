@@ -1,0 +1,363 @@
+<!-- Remote Module Loader Modal (Dev Diagnostics) -->
+<div class="modal-backdrop" id="module-modal">
+  <div class="modal">
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
+    <div class="modal-head">
+      <h3 data-i18n="cfg.title">Cargar Config / Parser remoto</h3>
+    </div>
+    <div class="field">
+      <label data-i18n="cfg.preset">Preset</label>
+      <select class="select" id="modal-preset"></select>
+    </div>
+    <div class="field">
+      <label for="modal-config-url" data-i18n="cfg.configUrl">config.json (URL o archivo local)</label>
+      <div class="source-combo-row">
+        <input class="input" id="modal-config-url" placeholder="https://naminave.github.io/.../config.json" />
+        <button type="button" class="btn compact" id="btn-pick-local-config">
+          <svg class="ic"><use href="#i-folder"/></svg>
+          <span data-i18n="cfg.pickFile">Elegir archivo</span>
+        </button>
+        <input type="file" id="modal-config-file" accept=".json,application/json" hidden />
+      </div>
+      <span class="file-pick-caption mono" id="local-config-name" data-i18n="cfg.noFile" hidden>Ninguno</span>
+    </div>
+    <div class="field">
+      <label for="modal-parser-url" data-i18n="cfg.parserUrl">Parser index.js (URL o archivo local)</label>
+      <div class="source-combo-row">
+        <input class="input" id="modal-parser-url" placeholder="https://naminave.github.io/.../psx/index.js" />
+        <button type="button" class="btn compact" id="btn-pick-local-parser">
+          <svg class="ic"><use href="#i-folder"/></svg>
+          <span data-i18n="cfg.pickFile">Elegir archivo</span>
+        </button>
+        <input type="file" id="modal-parser-file" accept=".js,.mjs,text/javascript" hidden />
+      </div>
+      <span class="file-pick-caption mono" id="local-parser-name" data-i18n="cfg.noFile" hidden>Ninguno</span>
+    </div>
+    <div class="modal-hint" data-i18n="cfg.localHint">Puedes usar URL remota o un config.json / parser.js propio desde tu equipo (sin subir nada).</div>
+    <div class="modal-foot">
+      <button type="button" class="btn" id="modal-clear-files" data-i18n="cfg.clearFiles">Limpiar</button>
+      <button type="button" class="btn" id="modal-close" data-i18n="cfg.close">Cerrar</button>
+      <button type="button" class="btn primary" id="modal-apply" data-i18n="cfg.apply">Conectar módulo</button>
+    </div>
+  </div>
+</div>
+
+<!-- Compatibility Catalog Modal -->
+<div class="modal-backdrop" id="compat-modal">
+  <div class="modal compat-modal">
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
+    <div class="compat-head modal-head">
+      <h3 data-i18n="compat.title">Juegos y módulos compatibles</h3>
+      <div class="compat-head-actions">
+        <button type="button" class="btn compact" id="compat-refresh">
+          <svg class="ic"><use href="#i-refresh"/></svg>
+          <span data-i18n="compat.refresh">Actualizar</span>
+        </button>
+        <button type="button" class="btn compact" id="compat-purge-cache" data-i18n-title="runtime.purgeCache" title="Limpiar caché y recargar">
+          <svg class="ic"><use href="#i-x"/></svg>
+          <span data-i18n="compat.purge">Limpiar caché</span>
+        </button>
+      </div>
+    </div>
+    <div class="compat-status" id="compat-status"></div>
+    <div class="compat-body">
+      <details class="group-box" open>
+        <summary><span class="summary-title" data-i18n="compat.gamesTitle">Juegos compatibles (Configs)</span><span class="tree-meta" id="compat-games-count">0</span></summary>
+        <div id="compat-games-list"></div>
+      </details>
+      <details class="group-box" open>
+        <summary><span class="summary-title" data-i18n="compat.modulesTitle">Módulos disponibles (Modules)</span><span class="tree-meta" id="compat-modules-count">0</span></summary>
+        <div class="modal-hint" id="compat-experimental-note" data-i18n="compat.experimentalNote" hidden>Experimental PLOTBook authoring entries are hidden. Transcript compatibility remains available; load a module manually to use it.</div>
+        <div class="modal-hint" id="compat-module-experimental-note" data-i18n="compat.moduleExperimentalNote" hidden>Experimental configs and parser modules are hidden and cannot load until the experimental modules setting is enabled.</div>
+        <div id="compat-modules-list"></div>
+      </details>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn" id="compat-close" data-i18n="cfg.close">Cerrar</button>
+    </div>
+  </div>
+</div>
+
+<!-- 2D Image / Sprite Inspection Lightbox (Interactive Canvas 2D Viewport) -->
+<div class="modal-backdrop" id="img-modal">
+  <div class="modal img-lightbox">
+    <div class="compat-head modal-head">
+      <div class="lightbox-title-wrap">
+        <h3 id="img-modal-title">—</h3>
+        <div class="compat-status" id="img-modal-meta"></div>
+      </div>
+      <div class="lightbox-head-actions">
+        <span class="lightbox-counter mono" id="img-modal-counter"></span>
+        <button type="button" class="btn compact icon-btn" id="img-modal-prev" data-i18n-title="img.prev" title="Anterior" aria-label="Previous">
+          <svg class="ic"><use href="#i-chev-l"/></svg>
+        </button>
+        <button type="button" class="btn compact icon-btn" id="img-modal-next" data-i18n-title="img.next" title="Siguiente" aria-label="Next">
+          <svg class="ic"><use href="#i-chev-r"/></svg>
+        </button>
+        <button type="button" class="btn compact icon-btn" id="img-modal-close" aria-label="Close">
+          <svg class="ic"><use href="#i-x"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="lightbox-stage" id="img-modal-stage"></div>
+    <div class="lightbox-readout mono" id="img-modal-pixel-info" data-i18n="img.pixelHint">Pasa el dedo o cursor para leer píxel · Pellizca para zoom</div>
+    <div class="lightbox-bar">
+      <div class="seg-group">
+        <button type="button" class="seg-btn active" data-zoom="fit" data-i18n="img.zoomFit">Ajustar</button>
+        <button type="button" class="seg-btn" data-zoom="1">1×</button>
+        <button type="button" class="seg-btn" data-zoom="2">2×</button>
+        <button type="button" class="seg-btn" data-zoom="4">4×</button>
+        <button type="button" class="seg-btn" data-zoom="8">8×</button>
+      </div>
+      <div class="lightbox-anim-bar" id="img-modal-clut-bar" hidden>
+        <button type="button" class="btn compact icon-btn" id="img-modal-clut-prev" data-i18n-title="img.prevClut" title="Previous CLUT" aria-label="Previous CLUT palette">
+          <svg class="ic"><use href="#i-chev-l"/></svg>
+        </button>
+        <span class="lightbox-counter mono" id="img-modal-clut-counter">CLUT 0 / 0</span>
+        <button type="button" class="btn compact icon-btn" id="img-modal-clut-next" data-i18n-title="img.nextClut" title="Next CLUT" aria-label="Next CLUT palette">
+          <svg class="ic"><use href="#i-chev-r"/></svg>
+        </button>
+      </div>
+      <div class="lightbox-anim-bar" id="img-modal-anim-bar" hidden>
+        <button type="button" class="btn compact icon-btn" id="img-modal-anim-toggle" data-i18n-title="insp.play" title="Reproducir" aria-label="Play or pause sprite">
+          <svg class="ic" id="img-modal-anim-icon"><use href="#i-play"/></svg>
+        </button>
+        <button type="button" class="btn compact icon-btn" id="img-modal-anim-prev" data-i18n-title="img.prev" title="Anterior" aria-label="Previous sprite frame">
+          <svg class="ic"><use href="#i-chev-l"/></svg>
+        </button>
+        <span class="lightbox-counter mono" id="img-modal-anim-counter">0 / 0</span>
+        <button type="button" class="btn compact icon-btn" id="img-modal-anim-next" data-i18n-title="img.next" title="Siguiente" aria-label="Next sprite frame">
+          <svg class="ic"><use href="#i-chev-r"/></svg>
+        </button>
+      </div>
+      <div class="lightbox-bar-right">
+        <label class="check-row"><input type="checkbox" id="img-modal-pixel" checked /> <span data-i18n="img.pixelated">Nítido (pixel)</span></label>
+        <button type="button" class="btn compact" id="img-modal-share" data-i18n-title="share.button" title="Compartir / Embed" aria-label="Share or embed">
+          <svg class="ic"><use href="#i-share"/></svg>
+        </button>
+        <button type="button" class="btn compact" id="img-modal-export">
+          <svg class="ic"><use href="#i-download"/></svg>
+          <span data-i18n="img.exportPng">PNG</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Share / Embed Modal -->
+<div class="modal-backdrop" id="share-modal">
+  <div class="modal share-modal">
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
+    <div class="compat-head modal-head">
+      <h3 data-i18n="share.title">Compartir / Incrustar (Embed)</h3>
+      <button type="button" class="btn compact icon-btn" id="share-close" aria-label="Close">
+        <svg class="ic"><use href="#i-x"/></svg>
+      </button>
+    </div>
+    <div class="share-meta-line mono" id="share-meta-line">—</div>
+    <div class="share-warn-note" id="share-local-warn" hidden data-i18n="share.localModuleNote">Nota: el módulo/config actual es local y no se incluye en la URL pública. Usa un preset o URL https:// para compartir.</div>
+    <div class="field">
+      <label for="share-file-url" data-i18n="share.fileUrl">URL del archivo remoto (opcional)</label>
+      <input class="input" id="share-file-url" data-i18n-placeholder="share.filePlaceholder" placeholder="https://tu-bucket.r2.dev/juego.bin (CORS / Range)" />
+    </div>
+    <div class="share-grid">
+      <div class="field">
+        <label for="share-ui" data-i18n="share.uiLabel">HUD / branding</label>
+        <select class="select compact" id="share-ui">
+          <option value="minimal" data-i18n="share.uiMinimal">Minimal</option>
+          <option value="none" data-i18n="share.uiNone">Sin HUD (limpio)</option>
+        </select>
+      </div>
+      <div class="field" id="share-mode-wrap">
+        <label for="share-mode" data-i18n="share.mode">Modo 3D inicial</label>
+        <select class="select compact" id="share-mode">
+          <option value="textured" data-i18n="view.textured">Texturizado</option>
+          <option value="flat" data-i18n="view.flat">Plano</option>
+          <option value="normals" data-i18n="view.normals">Normales</option>
+          <option value="wireframe" data-i18n="view.wireframe">Malla</option>
+        </select>
+      </div>
+      <div class="field" id="share-bg-wrap">
+        <label for="share-bg" data-i18n="share.backdrop">Fondo 3D</label>
+        <select class="select compact" id="share-bg">
+          <option value="dark" data-i18n="view.bgDark">Estudio oscuro</option>
+          <option value="slate" data-i18n="view.bgSlate">Grafito neutro</option>
+          <option value="light" data-i18n="view.bgLight">Estudio claro</option>
+        </select>
+      </div>
+      <div class="field" id="share-renderer-wrap">
+        <label for="share-renderer" data-i18n="share.renderer">Renderer del embed</label>
+        <select class="select compact" id="share-renderer">
+          <option value="webgl2" data-i18n="share.rendererWebgl2">WebGL2</option>
+          <option value="webgpu" data-i18n="share.rendererWebgpu">WebGPU</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="share-background-mode" data-i18n="share.backgroundMode">Superficie del embed</label>
+        <select class="select compact" id="share-background-mode">
+          <option value="opaque" data-i18n="share.backgroundOpaque">Opaca</option>
+          <option value="translucent" data-i18n="share.backgroundTranslucent">Traslúcida</option>
+          <option value="transparent" data-i18n="share.backgroundTransparent">Transparente (alpha)</option>
+        </select>
+      </div>
+    </div>
+    <label class="check-row"><input type="checkbox" id="share-pip-mode" /> <span data-i18n="share.pipMode">Presentación compacta tipo PiP anclado</span></label>
+    <label class="check-row"><input type="checkbox" id="share-open-btn" checked /> <span data-i18n="share.showOpen">Mostrar botón Open ↗</span></label>
+    <div class="field" id="share-open-url-wrap">
+      <label for="share-open-url" data-i18n="share.openUrl">URL externa para Open ↗ (opcional)</label>
+      <input class="input" id="share-open-url" placeholder="https://..." />
+    </div>
+    <div class="field">
+      <div class="share-label-row">
+        <label for="share-direct-url" data-i18n="share.directUrl">Enlace directo (URL)</label>
+        <button type="button" class="btn compact" id="share-copy-url">
+          <svg class="ic"><use href="#i-copy"/></svg>
+          <span data-i18n="share.copyUrl">Copiar URL</span>
+        </button>
+      </div>
+      <textarea class="input share-textarea mono" id="share-direct-url" rows="2" readonly></textarea>
+    </div>
+    <div class="field">
+      <div class="share-label-row">
+        <label for="share-iframe-code" data-i18n="share.iframeCode">Código iframe</label>
+        <button type="button" class="btn compact primary" id="share-copy-iframe">
+          <svg class="ic"><use href="#i-copy"/></svg>
+          <span data-i18n="share.copyIframe">Copiar iframe</span>
+        </button>
+      </div>
+      <textarea class="input share-textarea mono" id="share-iframe-code" rows="3" readonly></textarea>
+    </div>
+    <div class="modal-hint" data-i18n="share.fileNote">Si lo dejas vacío, el visor abre listo para soltar el archivo local o enviarlo vía postMessage. El cache edge (R2/Workers) queda documentado como pendiente.</div>
+  </div>
+</div>
+
+<!-- iOS Safari PWA Install Guide -->
+<div class="modal-backdrop" id="pwa-ios-modal">
+  <div class="modal pwa-ios-modal">
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
+    <div class="compat-head">
+      <h3 data-i18n="pwa.iosTitle">Instalar en iPhone / iPad</h3>
+      <button type="button" class="btn compact icon-btn" id="pwa-ios-close" aria-label="Close">
+        <svg class="ic"><use href="#i-x"/></svg>
+      </button>
+    </div>
+    <ol class="pwa-ios-steps">
+      <li data-i18n="pwa.iosStep1">Pulsa el botón Compartir en la barra de Safari.</li>
+      <li data-i18n="pwa.iosStep2">Desplázate hacia abajo y selecciona Añadir a pantalla de inicio.</li>
+    </ol>
+    <div class="modal-actions">
+      <button type="button" class="btn primary compact" id="pwa-ios-ok" data-i18n="pwa.iosClose">Entendido</button>
+    </div>
+  </div>
+</div>
+
+<!-- Floating Open Disc Tray (articulated from header #btn-open-disc) -->
+<section class="open-disc-tray rdk-hud-surface" id="open-disc-tray" aria-label="Open disc" aria-hidden="true">
+  <div class="open-disc-tray-head">
+    <div class="open-disc-tray-title-wrap">
+      <span class="open-disc-tray-title" data-i18n="nav.openDisc">Cargar disco</span>
+      <span class="open-disc-tray-sub" data-i18n="drop.subtitle">Elige una imagen de disco para comenzar.</span>
+    </div>
+    <button type="button" class="btn compact icon-btn" id="open-disc-tray-close" aria-label="Close">
+      <svg class="ic"><use href="#i-x"/></svg>
+    </button>
+  </div>
+  <div class="drop-actions open-disc-tray-actions">
+    <form class="drop-url-form" id="tray-url-form" novalidate>
+      <div class="path-input-wrap" id="tray-url-wrap">
+        <input type="text" class="input path-input" id="tray-url-input" inputmode="url" autocomplete="off" spellcheck="false" data-i18n-placeholder="drop.urlPlaceholder" data-i18n-aria-label="drop.urlLabel" placeholder="Pega aquí un enlace público" aria-label="Enlace al archivo" />
+        <button type="button" class="path-clear-btn" id="btn-tray-url-clear" hidden aria-label="Clear">
+          <svg class="ic"><use href="#i-x"/></svg>
+        </button>
+        <button type="submit" class="btn primary compact path-go-btn" id="btn-tray-url-go" hidden data-i18n="drop.openUrl">Abrir</button>
+      </div>
+    </form>
+    <button type="button" class="btn primary" id="btn-tray-choose">
+      <svg class="ic"><use href="#i-folder"/></svg>
+      <span data-i18n="drop.choose">Seleccionar archivo</span>
+    </button>
+  </div>
+  <p class="drop-source-hint" data-i18n="drop.sourceHint">Para abrir un archivo de tu equipo, selecciónalo o arrástralo aquí. También puedes pegar un enlace público.</p>
+</section>
+
+<!-- Floating BSO Solapa Tray (InGameBsoHudTray pattern) -->
+<section class="bso-hud-tray rdk-hud-surface" id="bso-hud-tray" aria-label="Soundtrack Solapa" aria-hidden="true">
+  <audio id="audio-deck-el" preload="none" hidden></audio>
+  <div class="bso-tray-hero">
+    <canvas class="bso-fluid-canvas" id="bso-tray-wave" aria-hidden="true"></canvas>
+    <div class="bso-tray-head">
+      <div class="bso-tray-id">
+        <span class="bso-eq" id="bso-tray-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+        <div class="bso-tray-titles">
+          <div class="bso-tray-kicker mono">
+            <span data-i18n="audio.bsoTitle">Banda Sonora (BSO)</span>
+            <span id="bso-tray-index"></span>
+          </div>
+          <div class="bso-tray-track" id="bso-tray-track" data-i18n="audio.selectTrack">Selecciona una pista para reproducir</div>
+          <div class="bso-tray-sub mono" id="bso-tray-sub">—</div>
+        </div>
+      </div>
+      <div class="bso-tray-head-actions">
+        <button type="button" class="btn compact icon-btn" id="bso-tray-share" data-i18n-title="share.button" title="Compartir / Embed" aria-label="Share or embed">
+          <svg class="ic"><use href="#i-share"/></svg>
+        </button>
+        <button type="button" class="btn compact icon-btn" id="bso-tray-download" disabled data-i18n-title="audio.download" title="Descargar WAV" aria-label="Download WAV">
+          <svg class="ic"><use href="#i-download"/></svg>
+        </button>
+        <button type="button" class="btn compact icon-btn" id="bso-tray-close" aria-label="Close">
+          <svg class="ic"><use href="#i-x"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="bso-tray-scrubber">
+      <input type="range" id="bso-tray-seek" min="0" max="100" step="0.1" value="0" aria-label="Seek track" />
+      <div class="bso-tray-time-row mono">
+        <span id="bso-tray-cur">0:00</span>
+        <span id="bso-tray-dur">0:00</span>
+      </div>
+    </div>
+    <div class="bso-tray-controls">
+      <div class="deck-transport">
+        <button type="button" class="btn compact icon-btn" id="bso-tray-loop" data-i18n-title="audio.loop" title="Bucle" aria-label="Loop" aria-pressed="false">
+          <svg class="ic"><use href="#i-repeat"/></svg>
+        </button>
+        <button type="button" class="btn compact icon-btn" id="bso-tray-prev" disabled data-i18n-title="audio.prev" title="Pista anterior" aria-label="Previous track">
+          <svg class="ic"><use href="#i-chev-l"/></svg>
+        </button>
+        <button type="button" class="btn primary compact icon-btn deck-play-btn" id="bso-tray-play" disabled data-i18n-title="audio.play" title="Reproducir" aria-label="Play / Pause">
+          <svg class="ic" id="bso-tray-play-icon"><use href="#i-play"/></svg>
+        </button>
+        <button type="button" class="btn compact icon-btn" id="bso-tray-next" disabled data-i18n-title="audio.next" title="Siguiente pista" aria-label="Next track">
+          <svg class="ic"><use href="#i-chev-r"/></svg>
+        </button>
+      </div>
+      <div class="bso-vol-wrap">
+        <button type="button" class="btn compact icon-btn" id="bso-tray-mute" data-i18n-title="audio.mute" title="Silenciar" aria-label="Mute">
+          <svg class="ic" id="bso-tray-mute-icon"><use href="#i-volume"/></svg>
+        </button>
+        <input type="range" class="bso-vol-slider" id="bso-tray-vol" min="0" max="1" step="0.05" value="0.85" aria-label="Volume" />
+      </div>
+    </div>
+  </div>
+  <button type="button" class="bso-tray-list-toggle" id="bso-tray-list-toggle" aria-expanded="false">
+    <span data-i18n="audio.bsoPlaylist">Lista de pistas</span>
+    <span class="mono" id="bso-tray-count">0</span>
+  </button>
+  <div class="bso-tray-tracks" id="bso-tray-tracks" hidden></div>
+</section>
+
+<!-- Interactive Docked Mini-PiP Stage (Fallback & Multi-tab 3D PiP) -->
+<aside class="rdk-docked-pip rdk-hud-surface" id="rdk-docked-pip" hidden aria-label="Picture-in-Picture 3D">
+  <div class="rdk-docked-pip-bar">
+    <span class="rdk-docked-pip-title mono" id="rdk-docked-pip-title">RDK.PG 3D</span>
+    <div class="rdk-docked-pip-actions">
+      <button type="button" class="btn compact icon-btn" id="btn-docked-pip-expand" data-i18n-title="view.pipExpand" title="Volver al visor principal" aria-label="Expand PiP">
+        <svg class="ic"><use href="#i-maximize"/></svg>
+      </button>
+      <button type="button" class="btn compact icon-btn" id="btn-docked-pip-close" data-i18n-title="view.pipClose" title="Cerrar PiP" aria-label="Close PiP">
+        <svg class="ic"><use href="#i-x"/></svg>
+      </button>
+    </div>
+  </div>
+  <div class="rdk-docked-pip-stage" id="rdk-docked-pip-stage"></div>
+</aside>
