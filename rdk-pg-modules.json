@@ -1,6 +1,6 @@
 {
   "schema": "rdk-pg-modules/v1",
-  "version": "2.2.17",
+  "version": "2.2.18",
   "playground_api_version": 2,
   "buildHash": "rdk-pg-v99",
   "coreHash": "shell-v99",

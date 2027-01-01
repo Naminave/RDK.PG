@@ -305,6 +305,61 @@ export class MediaWorkerPool {
   }
 
   /**
+   * Decodes a single raw CD-XA sector chunk off-thread into interleaved Int16Array PCM
+   * while preserving ADPCM filter state across consecutive chunks.
+   */
+  async decodeXaSectorChunk(rawBytes, {
+    sectors = 0,
+    sectorRaw = 2352,
+    subhdrOffset = 16,
+    channels = 2,
+    sampleRate = 37800,
+    mode = 'str',
+    filterFileNo = 1,
+    filterCh = null,
+    prevState = null,
+    codecModuleUrl = null,
+  } = {}) {
+    const modUrl = codecModuleUrl || this.codecModuleUrl;
+    if (!rawBytes?.length || !modUrl) return null;
+    const copy = new Uint8Array(rawBytes.byteLength);
+    copy.set(rawBytes);
+    const chCount = channels === 1 ? 1 : 2;
+    const res = await this.run(
+      'decodeXaSectors',
+      {
+        buffer: copy.buffer,
+        sectors,
+        sectorRaw,
+        subhdrOffset,
+        channels: chCount,
+        sampleRate,
+        mode,
+        filterFileNo,
+        filterCh,
+        prevState,
+        codecModuleUrl: modUrl,
+      },
+      [copy.buffer],
+      20000
+    );
+    if (!res) return null;
+    let pcm = new Int16Array(0);
+    if (res.pcmBuffer?.byteLength) {
+      const rawPart = new Int16Array(res.pcmBuffer);
+      const expectedSamples = res.frames > 0 ? Math.min(rawPart.length, res.frames * chCount) : rawPart.length;
+      pcm = expectedSamples === rawPart.length ? rawPart : rawPart.subarray(0, expectedSamples);
+    }
+    return {
+      pcm,
+      state: res.state || null,
+      frames: res.frames || 0,
+      channels: res.channels || chCount,
+      sampleRate: res.sampleRate || sampleRate,
+    };
+  }
+
+  /**
    * Streams raw CD-XA track chunks from session.readXaTrackRaw() into the Worker while keeping
    * ADPCM filter continuity across chunks, then encodes final WAV + waveform peaks off-thread.
    */

@@ -14,6 +14,7 @@ import {
   exportStrToWebm,
   triggerBlobDownload,
 } from '../editor/exporters.js';
+import { createStrAudioStreamPlayer } from './strAudioStream.js';
 
 export function renderImagesView(gridEl, items, filterKind = 'all', query = '', { onInspect, emptyText = '' } = {}) {
   gridEl.innerHTML = '';
@@ -1541,16 +1542,69 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           )
         );
 
-        const ensureAudio = async () => {
+        const disposeStreamAudio = () => {
+          if (audioEl && typeof audioEl.dispose === 'function') {
+            audioEl.dispose();
+          }
+        };
+
+        const ensureAudio = async ({ requireBlob = false } = {}) => {
           if (!hasActiveAudioSource(activeVideo)) return null;
           const key = getAudioCacheKey(activeVideo, activeIdx);
           const cached = audioCache.get(key);
           if (cached) {
+            if (audioEl !== cached.el) disposeStreamAudio();
             audioEl = cached.el;
             audioUrl = cached.url;
             audioBlob = cached.blob;
             applyAudioPrefs(audioEl);
             return audioEl;
+          }
+          if (!requireBlob && audioEl?.isStreamPlayer) {
+            applyAudioPrefs(audioEl);
+            return audioEl;
+          }
+          if (
+            !requireBlob
+            && !selectedExternalAudio
+            && typeof bgSession.readVideoAudioChunk === 'function'
+            && workerPool?.active
+          ) {
+            const targetVideo = activeVideo;
+            const targetCh = selectedAudioCh;
+            const streamPlayer = createStrAudioStreamPlayer({
+              totalDur,
+              readChunk: (relSec, count) => bgSession.readVideoAudioChunk(
+                targetVideo,
+                relSec,
+                count,
+                targetCh !== null ? { filterCh: targetCh } : undefined
+              ),
+              decodeChunk: (chunk, prevState) => workerPool.decodeXaSectorChunk(chunk.raw, {
+                sectors: chunk.sectors,
+                sectorRaw: chunk.sectorRaw,
+                subhdrOffset: chunk.subhdrOffset,
+                channels: chunk.channels,
+                sampleRate: chunk.sampleRate,
+                mode: 'str',
+                filterCh: targetCh !== null ? targetCh : (chunk.filterCh ?? null),
+                prevState,
+              }),
+            });
+            if (streamPlayer) {
+              try {
+                const first = await streamPlayer.prepare(currentIdx / fps);
+                if (first && activeVideo === targetVideo && selectedAudioCh === targetCh && !selectedExternalAudio) {
+                  disposeStreamAudio();
+                  audioEl = streamPlayer;
+                  audioUrl = null;
+                  audioBlob = null;
+                  applyAudioPrefs(audioEl);
+                  return audioEl;
+                }
+              } catch { /* fall back to full WAV decode */ }
+              streamPlayer.dispose();
+            }
           }
           if (!audioLoading) {
             const targetVideo = activeVideo;
@@ -1605,6 +1659,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
               applyAudioPrefs(el);
               audioCache.set(key, { url, blob: wav, el });
               if (activeVideo === targetVideo && selectedAudioCh === targetCh && selectedExternalAudio === targetExt) {
+                disposeStreamAudio();
                 audioEl = el;
                 audioUrl = url;
                 audioBlob = wav;
@@ -1784,6 +1839,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           stopPlayback();
           activeIdx = safeIdx;
           activeVideo = v;
+          disposeStreamAudio();
           audioEl = null;
           audioUrl = null;
           audioBlob = null;
@@ -1962,6 +2018,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           const wasPlaying = playing;
           const resumeIdx = currentIdx;
           if (audioEl) audioEl.pause();
+          disposeStreamAudio();
           audioEl = null;
           audioUrl = null;
           audioBlob = null;
