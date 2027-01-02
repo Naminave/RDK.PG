@@ -12,22 +12,33 @@ const PROD_CONFIGS_BASE = 'https://naminave.github.io/RDK.PG.Configs';
 const PROD_MODULES_BASE = 'https://naminave.github.io/RDK.PG.Modules';
 let _localOriginPromise = null;
 
+async function readCachedText(urlStr) {
+  if (typeof caches === 'undefined') return null;
+  try {
+    const hit = await caches.match(urlStr, { ignoreVary: true });
+    if (hit && hit.ok) return await hit.text();
+  } catch {
+    // Ignore restricted cache contexts
+  }
+  return null;
+}
+
 async function probeLocalJsonSchema(candidates, expectedSchema) {
   for (const rawUrl of candidates) {
+    const resolvedUrl = new URL(rawUrl, window.location.href).href;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const url = new URL(rawUrl, window.location.href).href;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 1800);
         try {
-          const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+          const res = await fetch(resolvedUrl, { signal: controller.signal, cache: 'no-store' });
           if (res.status >= 502 && res.status <= 504 && attempt === 0) {
             await new Promise((r) => setTimeout(r, 250));
             continue;
           }
           if (!res.ok) break;
           const data = await res.json();
-          if (data?.schema === expectedSchema) return url;
+          if (data?.schema === expectedSchema) return resolvedUrl;
           break;
         } finally {
           clearTimeout(timer);
@@ -37,7 +48,14 @@ async function probeLocalJsonSchema(candidates, expectedSchema) {
           await new Promise((r) => setTimeout(r, 200));
           continue;
         }
-        // Ignore missing sibling folders in standalone static deploys (e.g. GitHub Pages)
+        // Offline / server stopped fallback: inspect cached local manifest before giving up
+        const cachedText = await readCachedText(resolvedUrl);
+        if (cachedText) {
+          try {
+            const cachedData = JSON.parse(cachedText);
+            if (cachedData?.schema === expectedSchema) return resolvedUrl;
+          } catch { /* ignore */ }
+        }
       }
     }
   }
@@ -365,6 +383,11 @@ export async function fetchJsonWithTimeout(
       if (err.name === 'AbortError') {
         lastErr = new Error(`Timed out after ${timeoutMs}ms fetching ${baseUrl.href}`);
         if (attempt + 1 < maxAttempts) continue;
+        const cachedText = await readCachedText(baseUrl.href);
+        if (cachedText !== null) {
+          const validCached = !expectedSha256 || await verifyTextSha256(cachedText, expectedSha256);
+          if (validCached) return { url: baseUrl.href, data: JSON.parse(cachedText), fromCache: true };
+        }
         throw lastErr;
       }
       if (err.message?.includes('SHA-256')) {
@@ -379,6 +402,13 @@ export async function fetchJsonWithTimeout(
       if (attempt + 1 < maxAttempts && !/^HTTP 4\d\d\b/.test(err.message || '')) {
         await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
         continue;
+      }
+      if (!/^HTTP 4\d\d\b/.test(err.message || '')) {
+        const cachedText = await readCachedText(baseUrl.href);
+        if (cachedText !== null) {
+          const validCached = !expectedSha256 || await verifyTextSha256(cachedText, expectedSha256);
+          if (validCached) return { url: baseUrl.href, data: JSON.parse(cachedText), fromCache: true };
+        }
       }
       throw new Error(`CORS/Network error fetching ${baseUrl.href}: ${err.message}`);
     } finally {
@@ -408,9 +438,15 @@ export async function importParserModule(
   for (const importUrl of importUrls) {
     try {
       if (expectedSha256) {
-        const res = await fetch(importUrl, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const code = await res.text();
+        let code = null;
+        try {
+          const res = await fetch(importUrl, { cache: 'no-store' });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          code = await res.text();
+        } catch (fetchErr) {
+          code = await readCachedText(baseUrl.href);
+          if (code === null) throw fetchErr;
+        }
         if (!(await verifyTextSha256(code, expectedSha256))) {
           throw new Error(`SHA-256 integrity verification failed for parser ${baseUrl.href}`);
         }
@@ -419,6 +455,13 @@ export async function importParserModule(
       break;
     } catch (err) {
       lastErr = err;
+    }
+  }
+  if (!mod && !lastErr?.message?.includes('SHA-256') && importUrls[0] !== baseUrl.href) {
+    try {
+      mod = await import(/* @vite-ignore */ baseUrl.href);
+    } catch (fallbackErr) {
+      lastErr = fallbackErr;
     }
   }
   if (!mod) {

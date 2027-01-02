@@ -260,6 +260,7 @@ export function renderTranscriptView(
       ui.boardId = e.target.value;
       ui.cueIdx = 0;
       ui.elapsedMs = 0;
+      containerEl.dataset.boardId = ui.boardId || '';
       onSelectBoard?.(ui.boardId);
       rerender();
     });
@@ -418,7 +419,7 @@ export function renderTranscriptView(
   root.appendChild(styleBar);
 
   // --- 3. Resolve Active Board & Check Board Access Gate ---
-  const board = session.getBoard?.(ui.boardId) || boards[0] || null;
+  const board = session.getBoard?.(ui.boardId) || boards.find((b) => b.id === ui.boardId) || boards[0] || null;
   if (!board) {
     root.appendChild(el('div', 'empty-state-inline', t('reader.empty')));
     containerEl.appendChild(root);
@@ -677,8 +678,11 @@ export function renderTranscriptView(
     for (const unit of (board.transcripts || [])) {
       const unitCard = el('article', 'reader-unit-card');
       const uMetaParts = [`#${unit.orderIndex + 1}`];
+      if (unit.timecode) uMetaParts.push(unit.timecode);
       if (unit.speaker) uMetaParts.push(unit.speaker);
       if (unit.toneTag) uMetaParts.push(unit.toneTag);
+      if (Array.isArray(unit.tags) && unit.tags.length) uMetaParts.push(unit.tags.map((tg) => `#${tg}`).join(' '));
+      if (unit.origin) uMetaParts.push(unit.origin);
       if (unit.teleprompterSpeedWpm) uMetaParts.push(`${unit.teleprompterSpeedWpm} WPM`);
       unitCard.appendChild(el('div', 'reader-unit-meta mono', uMetaParts.join(' · ')));
 

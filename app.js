@@ -33,6 +33,7 @@ import { EditorBridge } from './editor/editorBridge.js';
 import { exportCanvasToPng, exportJsonFile, exportObject3DToGlb, exportObject3DToObjZip } from './editor/exporters.js';
 import { metaSync } from './core/metaSync.js';
 import { RdkPipController } from './core/pipPortal.js';
+import { initBenchMonitor, isBenchEnabled } from './core/benchMonitor.js';
 import {
   HudLayoutManager,
   LAYOUT_MODULES,
@@ -50,6 +51,7 @@ import {
   loadInternalManifest,
 } from './core/moduleRegistry.js';
 import {
+  clearModelCachesOnly,
   formatBytes,
   inspectStorageAndCaches,
   purgeAllCachesAndReload,
@@ -194,6 +196,7 @@ const state = {
   activeHierNodes: [],
   rootSelectionRows: [],
   mediaSelection: { video: null, audio: null },
+  videoTranscripts: new Map(),
   selectedInfo: null,
   objectUrls: [],
   leftOpen: true,
@@ -840,7 +843,7 @@ function setDockFullscreen(enabled) {
   const next = Boolean(enabled) && isHudDockOpen('assets');
   if (next === state.dock.fullscreen) return;
   state.dock.fullscreen = next;
-  if (!isCompactViewport()) {
+  if (!isPortraitLayoutViewport() && !isCompactViewport()) {
     if (next) {
       state.dock.savedLeftOpen = state.leftOpen;
       state.dock.savedRightOpen = state.rightOpen;
@@ -869,14 +872,15 @@ function setDockFullscreen(enabled) {
 }
 
 function isHudDockOpen(tabKey) {
-  const slot = getDockModuleSlot(tabKey);
+  const portrait = isPortraitLayoutViewport();
+  const slot = portrait && tabKey === 'assets' ? 'rightBottom' : getDockModuleSlot(tabKey);
   if (slot === 'centerTabs') return state.centerDockTab === tabKey;
   if (slot === 'rightBottom') return !state.dock.libraryCollapsed && state.dock.rightTab === tabKey;
   return !state.dock.collapsed && state.dock.leftTab === tabKey;
 }
 
 function restoreSavedFullscreenPanes() {
-  if (isCompactViewport()) {
+  if (isPortraitLayoutViewport() || isCompactViewport()) {
     state.dock.savedLeftOpen = null;
     state.dock.savedRightOpen = null;
     return;
@@ -896,10 +900,13 @@ function restoreSavedFullscreenPanes() {
 }
 
 function getDockAvailability() {
+  const inScene = state.centerTab === 'scene3d';
+  const animAllowed = inScene || getDockModuleSlot('anim') === 'centerTabs';
+  const timelineAllowed = inScene || getDockModuleSlot('timeline') === 'centerTabs';
   return {
     assets: Boolean(state.dock.hasAssets || state.session || state.dock.pinned),
-    anim: Boolean(state.dock.hasAnim),
-    timeline: Boolean(state.dock.hasTimeline),
+    anim: Boolean(animAllowed && state.dock.hasAnim),
+    timeline: Boolean(timelineAllowed && state.dock.hasTimeline),
   };
 }
 
@@ -992,6 +999,9 @@ function syncDockUI({ preferredTab = null, autoExpand = false } = {}) {
     restoreSavedFullscreenPanes();
   }
   dockEl.classList.toggle('dock-assets-fullscreen', state.dock.fullscreen);
+  const notchEl = $('hud-slot-library-notch');
+  notchEl?.classList.toggle('has-fullscreen-dock', Boolean(state.dock.fullscreen && portrait && rightExpanded));
+  notchEl?.classList.toggle('is-collapsed-dock', Boolean(portrait && !rightExpanded));
 
   const toolsDock = $('hud-slot-left-bottom');
   if (toolsDock) {
@@ -1877,30 +1887,136 @@ function renderMetaPanel() {
 }
 
 let runtimeSummarySeq = 0;
+let benchMonitor = null;
+function formatModelBucketsShort(buckets = []) {
+  const active = buckets.filter((b) => b.count > 0);
+  if (!active.length) return '0';
+  return active.map((b) => {
+    const shortName = b.name === 'transformers-cache'
+      ? 'onnx'
+      : b.name.replace(/^rdk-pg-/, '').replace(/-v\d+$/, '');
+    const size = b.bytes > 0 ? ` ${formatBytes(b.bytes)}` : '';
+    return `${shortName}: ${b.count}${size}`;
+  }).join(' · ');
+}
+
+function formatAllBucketsDetail(buckets = []) {
+  if (!buckets.length) return '—';
+  return buckets.map((b) => {
+    const size = b.bytes > 0 ? ` · ${formatBytes(b.bytes)}` : '';
+    return `${b.name} (${b.count}${size})`;
+  }).join(', ');
+}
+
+function ensureRuntimeExtraButtons() {
+  const actions = document.querySelector('.runtime-actions');
+  if (!actions) return;
+  if (!$('btn-refresh-runtime')) {
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'btn compact';
+    refreshBtn.id = 'btn-refresh-runtime';
+    refreshBtn.addEventListener('click', () => renderRuntimeSummary());
+    const purgeModelsBtn = document.createElement('button');
+    purgeModelsBtn.type = 'button';
+    purgeModelsBtn.className = 'btn compact';
+    purgeModelsBtn.id = 'btn-purge-models';
+    purgeModelsBtn.addEventListener('click', async () => {
+      purgeModelsBtn.disabled = true;
+      try {
+        const removed = await clearModelCachesOnly();
+        renderRuntimeSummary();
+        showBanner(`${t('runtime.modelsPurged')} (${removed})`, 'info');
+      } finally {
+        purgeModelsBtn.disabled = false;
+      }
+    });
+    const exportBenchBtn = document.createElement('button');
+    exportBenchBtn.type = 'button';
+    exportBenchBtn.className = 'btn compact';
+    exportBenchBtn.id = 'btn-runtime-export-bench';
+    exportBenchBtn.addEventListener('click', () => { void benchMonitor?.exportSnapshot?.(); });
+    actions.append(refreshBtn, purgeModelsBtn, exportBenchBtn);
+  }
+  const refBtn = $('btn-refresh-runtime');
+  if (refBtn) refBtn.textContent = t('runtime.refresh');
+  const pmBtn = $('btn-purge-models');
+  if (pmBtn) pmBtn.textContent = t('runtime.purgeModels');
+  const expBtn = $('btn-runtime-export-bench');
+  if (expBtn) {
+    expBtn.textContent = t('runtime.exportBench');
+    expBtn.hidden = !isBenchEnabled();
+  }
+}
+
 function renderRuntimeSummary() {
   const el = $('runtime-summary');
   if (!el) return;
+  ensureRuntimeExtraButtons();
+  const benchOn = isBenchEnabled();
+  const snap = getInternalManifestSnapshot();
+  const buildHash = snap?.buildHash || '';
   const mp = multiplayer.getState();
+  const cfg = state.moduleCtx?.config;
+  const projectLabel = cfg?.game_id
+    ? `${cfg.game_id}${cfg.version ? ` v${cfg.version}` : ''}${state.videoTranscripts?.size ? ` · ${state.videoTranscripts.size} cc` : ''}`
+    : (state.videoTranscripts?.size ? `${state.videoTranscripts.size} cc` : '—');
   const baseRows = [
-    [t('runtime.appVersion'), `v${getInternalManifestSnapshot()?.version || '—'}`],
+    [t('runtime.appVersion'), `v${snap?.version || '—'}${buildHash ? ` (${buildHash})` : ''}`],
+    [t('runtime.project'), projectLabel],
     [t('runtime.worker'), workerPool.active ? t('runtime.workerOn') : t('runtime.workerOff')],
     [t('runtime.multiplayer'), mp.status === 'offline' ? t('runtime.offline') : `${mp.status} (${mp.peerCount})`],
   ];
   setKv(el, baseRows);
 
   const token = ++runtimeSummarySeq;
-  inspectStorageAndCaches().then((rep) => {
+  Promise.all([
+    inspectStorageAndCaches(),
+    benchOn && benchMonitor?.getSnapshot ? benchMonitor.getSnapshot().catch(() => null) : Promise.resolve(null),
+  ]).then(([rep, benchSnap]) => {
     if (token !== runtimeSummarySeq) return;
     const rows = [...baseRows];
-    const swLabel = rep.swState === 'none'
+    rows.splice(1, 0, [
+      t('runtime.network'),
+      `${rep.online ? 'Online' : 'Offline'} · ${rep.pwaMode === 'standalone' ? 'PWA' : 'Browser'}`,
+    ]);
+    const swOutdated = Boolean(buildHash && rep.swVersionHint && rep.swVersionHint !== buildHash);
+    const swStateTxt = rep.swState === 'none'
       ? t('runtime.swNone')
-      : `${t('runtime.swActive')}${rep.swVersionHint ? ` (${rep.swVersionHint})` : ''}`;
-    rows.push([t('runtime.sw'), swLabel]);
+      : `${rep.swState === 'waiting' ? 'Waiting' : (rep.swState === 'installing' ? 'Installing' : t('runtime.swActive'))}${rep.swVersionHint ? ` (${rep.swVersionHint})` : ''}${swOutdated ? ` ≠ ${buildHash}` : ''}`;
+    rows.push([t('runtime.sw'), swStateTxt]);
     if (rep.cacheSupported) {
-      rows.push([t('runtime.cache'), `${rep.totalCacheEntries} (${rep.shellEntries} shell · ${rep.runtimeEntries} rt)`]);
+      const sizeTag = rep.cacheBytes !== null ? ` · ${formatBytes(rep.cacheBytes)}` : '';
+      rows.push([t('runtime.cache'), `${rep.totalCacheEntries} (${rep.shellEntries} shell · ${rep.runtimeEntries} rt · ${rep.modelEntries} mod)${sizeTag}`]);
+      rows.push([t('runtime.modelsCache'), formatModelBucketsShort(rep.modelBuckets)]);
     }
     if (rep.usedBytes !== null && rep.quotaBytes) {
-      rows.push([t('runtime.quota'), `${formatBytes(rep.usedBytes)} / ${formatBytes(rep.quotaBytes)} (${rep.usagePercent ?? 0}%)`]);
+      const pTag = rep.persisted ? t('runtime.persisted') : t('runtime.temporary');
+      rows.push([t('runtime.quota'), `${formatBytes(rep.usedBytes)} / ${formatBytes(rep.quotaBytes)} (${rep.usagePercent ?? 0}%) · ${pTag}`]);
+    }
+    if (benchOn) {
+      rows.push([t('runtime.swControl'), `${rep.swControlled ? 'Controlled' : 'Uncontrolled'} · ${rep.swState}`]);
+      if (rep.cacheSupported) {
+        rows.push([t('runtime.cacheBuckets'), formatAllBucketsDetail(rep.cacheBuckets)]);
+      }
+      if (benchSnap) {
+        rows.push([
+          t('runtime.benchFrames'),
+          `${benchSnap.frames.fps} FPS (${benchSnap.frames.avgMs} ms · p95 ${benchSnap.frames.p95Ms} · LT ${benchSnap.longTaskCount})`,
+        ]);
+        rows.push([
+          t('runtime.benchDom'),
+          `${benchSnap.dom.total} (${benchSnap.dom.visible} vis / ${benchSnap.dom.hidden} hid)`,
+        ]);
+        if (benchSnap.memory) {
+          rows.push([t('runtime.benchHeap'), `${benchSnap.memory.usedMB} / ${benchSnap.memory.limitMB} MB`]);
+        }
+        const rl = benchSnap.resourcesByLayer;
+        rows.push([
+          t('runtime.benchLayers'),
+          `PG ${rl.frontend.count} · MOD ${rl.modules.count} · CFG ${rl.configs.count} · ML ${rl.models.count} · CDN ${rl.cdn.count}`,
+        ]);
+      }
     }
     setKv(el, rows);
   }).catch(() => {});
@@ -1963,16 +2079,112 @@ function refreshVideoView({ force = false } = {}) {
   );
 }
 
+function buildCachedVideoTranscriptSession() {
+  if (!state.videoTranscripts || !state.videoTranscripts.size) return null;
+  const entries = [...state.videoTranscripts.values()];
+  const boards = entries.map((item, idx) => ({
+    id: item.key,
+    sequenceNumber: idx + 1,
+    title: item.title || item.videoRef || item.key,
+    semanticColor: 'amber',
+    transcripts: (item.cues || []).map((c, cIdx) => {
+      const trEntry = c.translations?.[`${item.targetLang || 'es'}:${item.engineId}`]
+        || c.translations?.[item.targetLang || 'es'];
+      const trText = typeof trEntry === 'string' ? trEntry : (trEntry?.text || '');
+      const displayText = trText && c.text && trText !== c.text ? `${trText}\n\n*${c.text}*` : (trText || c.text || '');
+      const startS = (Math.max(0, c.startMs || 0) / 1000).toFixed(1);
+      const endS = (Math.max(0, c.endMs || ((c.startMs || 0) + 2500)) / 1000).toFixed(1);
+      const unit = {
+        id: c.id || `${item.key}-${cIdx}`,
+        orderIndex: cIdx,
+        text: displayText,
+        timecode: `${startS}s → ${endS}s`,
+        startMs: c.startMs || 0,
+        endMs: c.endMs || ((c.startMs || 0) + 2500),
+        teleprompterSpeedWpm: 140,
+      };
+      if (c.speaker || c.actor || c.subject) unit.speaker = c.speaker || c.actor || c.subject;
+      if (Array.isArray(c.tags) && c.tags.length) unit.tags = [...c.tags];
+      if (c.origin || c.source) unit.origin = c.origin || c.source;
+      return unit;
+    }),
+  }));
+  return {
+    caps: { transcripts: true },
+    getWork: () => ({
+      title: state.moduleCtx?.config?.title || 'Cached Video Transcripts',
+      activeBoardId: boards[0]?.id || '',
+      activeThemeId: 'theme',
+      sourceKind: 'video-transcript-cache',
+    }),
+    listBoards: () => boards,
+    getBoard: (boardId) => boards.find((x) => x.id === boardId) || null,
+    listThemes: () => [],
+    listNotes: () => [],
+    buildTeleprompterQueue: (boardId) => {
+      const b = boards.find((x) => x.id === boardId) || boards[0];
+      if (!b) return [];
+      return b.transcripts.map((u) => ({
+        unitId: u.id,
+        text: u.text,
+        durationMs: Math.max(1200, (u.endMs - u.startMs) || 2500),
+        wpm: u.teleprompterSpeedWpm || 140,
+      }));
+    },
+  };
+}
+
+function syncLeftReaderSidebar() {
+  const leftPane = $('pane-left');
+  if (!leftPane) return;
+  let box = $('left-reader-sidebar');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'left-reader-sidebar';
+    box.className = 'pane-body left-media-body';
+    box.hidden = true;
+    leftPane.appendChild(box);
+  }
+  const activeSession = (state.session && (typeof state.session.listBoards === 'function' || state.session.caps?.plotsuite || state.session.caps?.transcripts))
+    ? state.session
+    : buildCachedVideoTranscriptSession();
+  const boards = activeSession?.listBoards?.() || [];
+  const activeBoardId = $('reader-container')?.dataset.boardId || boards[0]?.id || '';
+  box.replaceChildren();
+  const list = document.createElement('div');
+  list.className = 'reader-sidebar-list';
+  if (!boards.length) {
+    const empty = document.createElement('div');
+    empty.className = 'hint-note';
+    empty.textContent = t('reader.empty');
+    list.appendChild(empty);
+  } else {
+    for (const b of boards) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `reader-sidebar-item${b.id === activeBoardId ? ' active' : ''}`;
+      btn.textContent = `#${String(b.sequenceNumber || 1).padStart(2, '0')} · ${b.title} (${(b.transcripts || []).length})`;
+      btn.addEventListener('click', () => renderReaderPanel({ initialBoardId: b.id }));
+      list.appendChild(btn);
+    }
+  }
+  box.appendChild(list);
+}
+
 function renderReaderPanel(options = {}) {
   const host = $('reader-container');
   if (!host) return;
+  const sessionForReader = (state.session && (typeof state.session.listBoards === 'function' || state.session.caps?.plotsuite || state.session.caps?.transcripts))
+    ? state.session
+    : (buildCachedVideoTranscriptSession() || state.session);
   renderTranscriptView(host, {
-    session: state.session,
+    session: sessionForReader,
     config: state.moduleCtx?.config || null,
     t,
     initialBoardId: options.initialBoardId || '',
     initialMode: options.initialMode || '',
     showPlotTools: state.showExperimentalPlotTools,
+    onSelectBoard: () => syncLeftReaderSidebar(),
     onApplyPlotTheme: (themeDef) => {
       const reg = registerTheme(themeDef);
       syncPaletteOptions();
@@ -1986,6 +2198,7 @@ function renderReaderPanel(options = {}) {
       ensureUnifiedAssets({ includeImages: false }).then(refreshAssetsView);
     },
   });
+  syncLeftReaderSidebar();
 }
 
 let brandTitleRailObserver = null;
@@ -2305,16 +2518,21 @@ function syncAudioStage() {
 function syncLeftPaneContext(tab = state.centerTab) {
   const isVideo = tab === 'video';
   const isAudio = tab === 'audio';
+  const isReader = tab === 'reader';
   const hierEl = $('left-hierarchy');
   const audioEl = $('left-audio-sidebar');
   const videoEl = $('left-video-sidebar');
+  const readerEl = $('left-reader-sidebar');
   const videoInStage = videoEl?.parentElement?.id === 'video-media-stage';
-  if (hierEl) hierEl.hidden = isVideo || isAudio;
+  if (hierEl) hierEl.hidden = isVideo || isAudio || isReader;
   if (audioEl) audioEl.hidden = !isAudio;
   if (videoEl) videoEl.hidden = videoInStage ? false : !isVideo;
+  if (isReader) syncLeftReaderSidebar();
+  const activeReaderEl = $('left-reader-sidebar') || readerEl;
+  if (activeReaderEl) activeReaderEl.hidden = !isReader;
   const titleEl = document.querySelector('#pane-left .pane-tabs-title');
   if (titleEl) {
-    const key = isVideo ? 'tab.video' : (isAudio ? 'tab.audio' : 'nav.hierarchy');
+    const key = isVideo ? 'tab.video' : (isAudio ? 'tab.audio' : (isReader ? 'tab.reader' : 'nav.hierarchy'));
     titleEl.dataset.i18n = key;
     titleEl.textContent = t(key);
   }
@@ -2751,6 +2969,8 @@ async function mountDiscFile(file) {
     videoStage.replaceChildren();
   }
   state.mediaSelection = { video: null, audio: null };
+  state.videoTranscripts?.clear?.();
+  syncLeftReaderSidebar();
   if ($('video-bs-list')) $('video-bs-list').innerHTML = '';
   if ($('video-demo-list')) $('video-demo-list').innerHTML = '';
   syncAudioStage();
@@ -2811,7 +3031,7 @@ async function mountDiscFile(file) {
       if (mountToken !== state.mountToken) return;
     } else {
       renderHierarchy([]);
-      if (session.caps?.plotsuite && state.centerTab === 'scene3d') {
+      if (session.caps?.plotsuite && state.centerTab !== 'reader') {
         await switchCenterTab('reader');
       }
     }
@@ -5061,8 +5281,9 @@ function wireEvents() {
   });
 
   $('btn-dock-toggle').addEventListener('click', () => {
+    const portrait = isPortraitLayoutViewport();
     const avail = getDockAvailability();
-    const keys = getDockKeysInSlot('rightBottom').filter((k) => avail[k]);
+    const keys = (portrait ? ['assets'] : getDockKeysInSlot('rightBottom')).filter((k) => avail[k]);
     if (!keys.length) return;
     if (state.dock.libraryCollapsed) {
       openDockTab(keys.includes(state.dock.rightTab) ? state.dock.rightTab : keys[0]);
@@ -5079,6 +5300,242 @@ function wireEvents() {
   $('btn-dock-fullscreen').addEventListener('click', () => {
     setDockFullscreen(!state.dock.fullscreen);
   });
+
+  // Universal expand/restore toggle buttons for Tree, Info, and Anim/Timeline (injected via JS to keep index.html < 1000 L).
+  const HUD_BEHAVIOR_KEY = 'rdk.pg.hudBehavior';
+  const expandedPanels = [];
+  const syncPanelExpandBtn = (btn, panel) => {
+    const expanded = panel.classList.contains('is-panel-expanded');
+    btn.classList.toggle('active', expanded);
+    btn.setAttribute('aria-pressed', String(expanded));
+    const lbl = t(expanded ? 'dock.exitFullscreen' : 'dock.fullscreen');
+    btn.title = lbl;
+    btn.setAttribute('aria-label', lbl);
+    btn.querySelector('use')?.setAttribute('href', expanded ? '#i-minimize' : '#i-maximize');
+  };
+  const setPanelExpanded = (panel, btn, next) => {
+    const open = Boolean(next);
+    if (open) {
+      for (const item of expandedPanels) {
+        if (item.panel !== panel) {
+          item.panel.classList.remove('is-panel-expanded');
+          syncPanelExpandBtn(item.btn, item.panel);
+        }
+      }
+      if (state.dock.fullscreen) setDockFullscreen(false);
+    }
+    panel.classList.toggle('is-panel-expanded', open);
+    syncPanelExpandBtn(btn, panel);
+  };
+  const attachExpandToggle = (panelId, beforeBtnId) => {
+    const panel = $(panelId);
+    const beforeBtn = $(beforeBtnId);
+    if (!panel || !beforeBtn?.parentElement) return;
+    const btnId = `${beforeBtnId}-expand`;
+    if ($(btnId)) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = btnId;
+    btn.className = 'btn compact icon-btn dock-toggle panel-expand-toggle';
+    btn.setAttribute('aria-pressed', 'false');
+    btn.innerHTML = '<svg class="ic"><use href="#i-maximize"/></svg>';
+    beforeBtn.parentElement.insertBefore(btn, beforeBtn);
+    expandedPanels.push({ panel, btn });
+    syncPanelExpandBtn(btn, panel);
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setPanelExpanded(panel, btn, !panel.classList.contains('is-panel-expanded'));
+    });
+  };
+  attachExpandToggle('pane-left', 'btn-close-left');
+  attachExpandToggle('pane-right', 'btn-close-right');
+  attachExpandToggle('hud-slot-left-bottom', 'btn-tools-dock-toggle');
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    for (const item of expandedPanels) {
+      if (item.panel.classList.contains('is-panel-expanded')) {
+        setPanelExpanded(item.panel, item.btn, false);
+      }
+    }
+  });
+
+  // Real HUD behavior toggle ('docked' vs 'free-float' draggable/resizable) separated from visual surface style.
+  const applyHudBehavior = (mode, persist = true) => {
+    const next = mode === 'free-float' ? 'free-float' : 'docked';
+    document.documentElement.dataset.hudBehavior = next;
+    if (persist) {
+      try { localStorage.setItem(HUD_BEHAVIOR_KEY, next); } catch {}
+    }
+    if (next !== 'free-float') {
+      for (const id of ['pane-left', 'pane-right', 'hud-slot-left-bottom']) {
+        const el = $(id);
+        if (!el) continue;
+        el.classList.remove('is-free-floating', 'is-hud-dragging');
+        el.style.left = '';
+        el.style.top = '';
+        el.style.width = '';
+        el.style.height = '';
+      }
+    }
+  };
+  const savedHudBehavior = (() => {
+    try { return localStorage.getItem(HUD_BEHAVIOR_KEY) || 'docked'; } catch { return 'docked'; }
+  })();
+  applyHudBehavior(savedHudBehavior, false);
+  const surfaceSel = $('opt-layout-surface');
+  if (surfaceSel && !$('opt-hud-behavior')) {
+    const row = document.createElement('label');
+    row.className = 'kv';
+    const k = document.createElement('span');
+    k.className = 'k';
+    k.textContent = 'HUD';
+    const sel = document.createElement('select');
+    sel.id = 'opt-hud-behavior';
+    sel.className = 'select compact';
+    for (const [val, label] of [['docked', 'Docked (grid)'], ['free-float', 'Floating (drag/resize)']]) {
+      const o = document.createElement('option');
+      o.value = val;
+      o.textContent = label;
+      sel.appendChild(o);
+    }
+    sel.value = savedHudBehavior === 'free-float' ? 'free-float' : 'docked';
+    sel.addEventListener('change', (e) => applyHudBehavior(e.target.value, true));
+    row.append(k, sel);
+    surfaceSel.closest('label')?.after(row);
+  }
+  const makePanelFreeDraggable = (panelId, handleSelector) => {
+    const panel = $(panelId);
+    const handle = panel?.querySelector(handleSelector);
+    if (!panel || !handle) return;
+    let dragging = false;
+    let sx = 0;
+    let sy = 0;
+    let ol = 0;
+    let ot = 0;
+    handle.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button, input, select')) return;
+      if (document.documentElement.dataset.hudBehavior !== 'free-float') return;
+      panel.classList.remove('is-free-floating');
+      panel.style.left = '';
+      panel.style.top = '';
+      panel.style.width = '';
+      panel.style.height = '';
+    });
+    handle.addEventListener('pointerdown', (e) => {
+      if (document.documentElement.dataset.hudBehavior !== 'free-float') return;
+      if (panel.classList.contains('is-panel-expanded') || isPortraitLayoutViewport()) return;
+      if (e.button !== 0 || e.target.closest('button, input, select, [role="tab"]')) return;
+      const r = panel.getBoundingClientRect();
+      dragging = true;
+      sx = e.clientX;
+      sy = e.clientY;
+      ol = r.left;
+      ot = r.top;
+      panel.classList.add('is-free-floating', 'is-hud-dragging');
+      panel.style.width = `${Math.round(r.width)}px`;
+      panel.style.height = `${Math.round(r.height)}px`;
+      panel.style.left = `${Math.round(ol)}px`;
+      panel.style.top = `${Math.round(ot)}px`;
+      try { handle.setPointerCapture(e.pointerId); } catch {}
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const r = panel.getBoundingClientRect();
+      const maxL = Math.max(4, window.innerWidth - Math.min(r.width, 160) - 4);
+      const maxT = Math.max(48, window.innerHeight - 64);
+      panel.style.left = `${Math.round(Math.max(4, Math.min(maxL, ol + (e.clientX - sx))))}px`;
+      panel.style.top = `${Math.round(Math.max(48, Math.min(maxT, ot + (e.clientY - sy))))}px`;
+    });
+    const end = () => {
+      if (!dragging) return;
+      dragging = false;
+      panel.classList.remove('is-hud-dragging');
+    };
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  };
+  makePanelFreeDraggable('pane-left', '.pane-tabs');
+  makePanelFreeDraggable('pane-right', '.pane-tabs');
+  makePanelFreeDraggable('hud-slot-left-bottom', '.dock-bar');
+
+  benchMonitor = initBenchMonitor({
+    getVersions: () => {
+      const snap = getInternalManifestSnapshot();
+      return {
+        frontend: snap?.version || $('rdk-pg-version')?.textContent || '2.2.19',
+        buildHash: snap?.buildHash || '',
+        parserId: state.moduleCtx?.plugin?.id || null,
+        parserVersion: state.moduleCtx?.plugin?.version || null,
+        configId: state.moduleCtx?.config?.game_id || null,
+        configVersion: state.moduleCtx?.config?.version || null,
+      };
+    },
+  });
+  window.addEventListener('rdk-pg:benchmark-toggle', () => renderRuntimeSummary());
+
+  // Real floating drag (and double-click reset) for the portrait Library notch.
+  (() => {
+    const notch = $('hud-slot-library-notch');
+    const bar = $('bottom-dock')?.querySelector('.dock-bar');
+    if (!notch || !bar) return;
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+    const resetPos = () => {
+      notch.style.removeProperty('--notch-left');
+      notch.style.removeProperty('--notch-top');
+      notch.style.removeProperty('--notch-transform');
+      notch.style.removeProperty('--notch-w');
+      notch.style.width = '';
+      notch.style.height = '';
+      const dock = $('bottom-dock');
+      if (dock) {
+        dock.style.width = '';
+        dock.style.height = '';
+      }
+    };
+    bar.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button')) return;
+      if (!isPortraitLayoutViewport() || state.dock.fullscreen) return;
+      resetPos();
+    });
+    bar.addEventListener('pointerdown', (e) => {
+      if (!isPortraitLayoutViewport() || state.dock.fullscreen) return;
+      if (e.button !== 0 || e.target.closest('button, input, select')) return;
+      const rect = notch.getBoundingClientRect();
+      const parentRect = notch.parentElement?.getBoundingClientRect() || { left: 0, top: 0 };
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = rect.left - parentRect.left;
+      origTop = rect.top - parentRect.top;
+      notch.style.setProperty('--notch-transform', 'none');
+      notch.style.setProperty('--notch-left', `${Math.round(origLeft)}px`);
+      notch.style.setProperty('--notch-top', `${Math.round(origTop)}px`);
+      notch.classList.add('is-dragging');
+      try { bar.setPointerCapture(e.pointerId); } catch {}
+    });
+    bar.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const parentRect = notch.parentElement?.getBoundingClientRect() || { width: window.innerWidth, height: window.innerHeight };
+      const notchRect = notch.getBoundingClientRect();
+      const maxLeft = Math.max(4, parentRect.width - notchRect.width - 4);
+      const maxTop = Math.max(4, parentRect.height - Math.min(notchRect.height, 80) - 4);
+      const nextLeft = Math.max(4, Math.min(maxLeft, origLeft + (e.clientX - startX)));
+      const nextTop = Math.max(4, Math.min(maxTop, origTop + (e.clientY - startY)));
+      notch.style.setProperty('--notch-left', `${Math.round(nextLeft)}px`);
+      notch.style.setProperty('--notch-top', `${Math.round(nextTop)}px`);
+    });
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      notch.classList.remove('is-dragging');
+    };
+    bar.addEventListener('pointerup', endDrag);
+    bar.addEventListener('pointercancel', endDrag);
+  })();
 
   $('tree-filter').addEventListener('input', renderHierarchy);
   $('btn-hier-toggle-all').addEventListener('click', toggleAllHierarchyNodes);
@@ -5185,6 +5642,7 @@ function wireEvents() {
     const show = e.target.checked;
     localStorage.setItem('rdk.pg.devDiag', show ? '1' : '0');
     applyDevDiagVisibility(show);
+    window.dispatchEvent(new CustomEvent('rdk-pg:dev-diag-change', { detail: { enabled: show } }));
   });
   $('opt-uncatalogued-disc').addEventListener('change', (e) => {
     state.tryUncataloguedDisc = e.target.checked;
@@ -5227,11 +5685,138 @@ function wireEvents() {
     state.experimentalVideoText = e.target.checked;
     localStorage.setItem(EXPERIMENTAL_VIDEO_TEXT_KEY, state.experimentalVideoText ? '1' : '0');
     window.dispatchEvent(new CustomEvent('rdk-pg:video-text-toggle', { detail: { enabled: state.experimentalVideoText } }));
+    syncSubtitleStyleSettingsVisibility();
   });
+  window.addEventListener('rdk-pg:video-transcripts-updated', (ev) => {
+    const d = ev?.detail;
+    if (!d?.key || !Array.isArray(d.cues)) return;
+    state.videoTranscripts.set(d.key, d);
+    const keepBoardId = $('reader-container')?.dataset.boardId || '';
+    if (state.centerTab === 'reader') renderReaderPanel({ initialBoardId: keepBoardId || d.key });
+    else syncLeftReaderSidebar();
+    renderRuntimeSummary();
+  });
+  $('runtime-summary')?.closest('details')?.addEventListener('toggle', (ev) => {
+    if (ev.target?.open) renderRuntimeSummary();
+  });
+  window.addEventListener('online', () => renderRuntimeSummary());
+  window.addEventListener('offline', () => renderRuntimeSummary());
+  const syncSubtitleStyleSettingsVisibility = () => {
+    const wrap = $('subtitle-style-settings-wrap');
+    if (wrap) wrap.hidden = !state.experimentalVideoText;
+  };
+  (() => {
+    const anchor = $('opt-experimental-video-text')?.closest('label')?.nextElementSibling || $('opt-experimental-video-text')?.closest('label');
+    if (!anchor?.parentElement || $('subtitle-style-settings-wrap')) return;
+    const wrap = document.createElement('div');
+    wrap.id = 'subtitle-style-settings-wrap';
+    wrap.className = 'subtitle-style-settings';
+    wrap.hidden = !state.experimentalVideoText;
+    const emitSubtitlePrefs = () => {
+      window.dispatchEvent(new CustomEvent('rdk-pg:subtitle-style-change', {
+        detail: {
+          style: $('opt-subtitle-style')?.value || 'classic',
+          font: $('opt-subtitle-font')?.value || 'sans',
+          offsetMs: Number($('opt-subtitle-offset')?.value ?? -350),
+          tailMs: Number($('opt-subtitle-tail')?.value ?? 250),
+          overlapMode: $('opt-subtitle-overlap')?.value || 'queue',
+          audioPreset: $('opt-subtitle-audio-preset')?.value || 'raw16k',
+          contextTags: $('opt-subtitle-context-tags')?.value || 'on',
+          contextMode: $('opt-subtitle-context-mode')?.value || 'none',
+        },
+      }));
+    };
+    const makeRow = (labelText, id, key, options, defaultValue = options[0][0]) => {
+      const lbl = document.createElement('label');
+      lbl.className = 'kv';
+      const k = document.createElement('span');
+      k.className = 'k';
+      k.textContent = labelText;
+      const sel = document.createElement('select');
+      sel.id = id;
+      sel.className = 'select compact';
+      for (const [val, txt] of options) {
+        const o = document.createElement('option');
+        o.value = val;
+        o.textContent = txt;
+        sel.appendChild(o);
+      }
+      try {
+        const stored = localStorage.getItem(key);
+        sel.value = stored !== null && options.some(([v]) => v === stored) ? stored : defaultValue;
+      } catch {
+        sel.value = defaultValue;
+      }
+      sel.addEventListener('change', () => {
+        try { localStorage.setItem(key, sel.value); } catch {}
+        emitSubtitlePrefs();
+      });
+      lbl.append(k, sel);
+      return lbl;
+    };
+    wrap.append(
+      makeRow('Subtitle style', 'opt-subtitle-style', 'rdk.pg.subtitleStyle', [
+        ['classic', 'Classic (Instant)'],
+        ['typewriter', 'Typewriter'],
+        ['typespan', 'TypeSpan (Words)'],
+        ['teleprompter', 'Teleprompter (Carousel)'],
+      ], 'classic'),
+      makeRow('Subtitle font', 'opt-subtitle-font', 'rdk.pg.subtitleFont', [
+        ['sans', 'Sans'],
+        ['serif', 'Serif'],
+        ['mono', 'Mono'],
+      ], 'sans'),
+      makeRow('Subtitle timing (lead)', 'opt-subtitle-offset', 'rdk.pg.subtitleOffsetMs', [
+        ['-1000', '-1.0s (Earlier)'],
+        ['-600', '-0.6s (Earlier)'],
+        ['-350', '-0.35s (Default lead)'],
+        ['-150', '-0.15s (Slightly early)'],
+        ['0', '0s (Exact)'],
+        ['250', '+0.25s (Later)'],
+        ['500', '+0.5s (Later)'],
+        ['1000', '+1.0s (Later)'],
+      ], '-350'),
+      makeRow('Subtitle hold (tail)', 'opt-subtitle-tail', 'rdk.pg.subtitleTailMs', [
+        ['0', '0s (Exact end)'],
+        ['250', '+0.25s (Default hold)'],
+        ['500', '+0.5s (Hold)'],
+        ['750', '+0.75s (Hold)'],
+        ['1000', '+1.0s (Hold)'],
+        ['1500', '+1.5s (Hold)'],
+      ], '250'),
+      makeRow('Overlap mode', 'opt-subtitle-overlap', 'rdk.pg.subtitleOverlapMode', [
+        ['queue', 'Sequential (wait for end)'],
+        ['carousel', 'Multi-dialogue (stack / actor)'],
+      ], 'queue'),
+      makeRow('Audio prep (ASR)', 'opt-subtitle-audio-preset', 'rdk.pg.subtitleAudioPreset', [
+        ['raw16k', 'Raw 16 kHz (no filtering · default)'],
+        ['norm16k', 'Normalize (TinyASR peaks / quiet voice)'],
+        ['bandpass16k', 'Voice bandpass 100–7000 Hz + Norm (PSX)'],
+      ], 'raw16k'),
+      makeRow('Context / metadata tags', 'opt-subtitle-context-tags', 'rdk.pg.subtitleContextTags', [
+        ['on', 'Show speaker / #tag badges'],
+        ['off', 'Text only (hide badges)'],
+      ], 'on'),
+      makeRow('Context analyzer (beta)', 'opt-subtitle-context-mode', 'rdk.pg.subtitleContextMode', [
+        ['none', 'Off (0 MB · default)'],
+        ['yamnet', 'Sound events — YAMNet (~15 MB)'],
+        ['diarize', 'Speakers — Pyannote + WeSpeaker (~31 MB)'],
+        ['both', 'Sound events + Speakers (~46 MB)'],
+      ], 'none'),
+    );
+    anchor.after(wrap);
+  })();
   window.addEventListener('storage', (event) => {
+    if (event.key === 'rdk.pg.benchmarkMode') {
+      benchMonitor?.setEnabled?.(event.newValue === '1', false);
+      renderRuntimeSummary();
+      return;
+    }
     if (event.key !== EXPERIMENTAL_VIDEO_TEXT_KEY) return;
     state.experimentalVideoText = event.newValue === '1';
     if ($('opt-experimental-video-text')) $('opt-experimental-video-text').checked = state.experimentalVideoText;
+    if ($('subtitle-style-settings-wrap')) $('subtitle-style-settings-wrap').hidden = !state.experimentalVideoText;
+    syncSubtitleStyleSettingsVisibility();
     window.dispatchEvent(new CustomEvent('rdk-pg:video-text-toggle', { detail: { enabled: state.experimentalVideoText } }));
   });
   $('btn-import-plot-theme')?.addEventListener('click', () => $('plot-theme-file-input')?.click());
@@ -5971,6 +6556,7 @@ async function boot() {
     $('opt-experimental-modules').checked = state.allowExperimentalModules;
     $('opt-uncatalogued-disc').checked = state.tryUncataloguedDisc;
     if ($('opt-experimental-video-text')) $('opt-experimental-video-text').checked = state.experimentalVideoText;
+    if ($('subtitle-style-settings-wrap')) $('subtitle-style-settings-wrap').hidden = !state.experimentalVideoText;
     const rawRenderer = localStorage.getItem(RENDERER_KEY);
     const requestedRenderer = embedParams.rendererSpecified ? embedParams.renderer : rawRenderer;
     savedRenderer = ['webgl2', 'webgpu', 'webgl-compat'].includes(requestedRenderer) ? requestedRenderer : 'webgl2';

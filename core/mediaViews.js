@@ -18,13 +18,19 @@ import { createStrAudioStreamPlayer } from './strAudioStream.js';
 import {
   ASR_MODELS,
   SUBTITLE_ENGINES,
+  computeEffectiveCueWindow,
+  computeTypeSpanTokens,
+  computeTypewriterVisibleText,
   cuesToPlotTranscriptDB,
   cuesToSrt,
   cuesToVtt,
-  findActiveCue,
+  findActiveCuesWithTiming,
   getEngineAvailability,
+  isFirefoxBrowser,
+  isRtlLanguage,
   streamTranscribeAndTranslateAudioBlob,
   translateCues,
+  warmNativeTranslator,
 } from './videoSubtitles.js';
 
 export function renderImagesView(gridEl, items, filterKind = 'all', query = '', { onInspect, emptyText = '' } = {}) {
@@ -995,9 +1001,44 @@ export async function renderVideoUiView(containers, {
         subRunBtn.className = 'btn compact str-sub-btn';
         subRunBtn.textContent = 'CC · Translate';
 
+        const syncSubtitleModeUi = () => {
+          const skipTr = subModeSelect.value === 'en';
+          subEngineSelect.disabled = skipTr;
+          if (!subtitleBusy) {
+            subRunBtn.textContent = skipTr ? 'CC · Transcribe' : 'CC · Translate';
+          }
+        };
+
         const subStatusEl = document.createElement('span');
         subStatusEl.className = 'str-sub-status';
-        subStatusEl.textContent = 'Experimental';
+        const isSubDevDiagOn = () => {
+          try { return localStorage.getItem('rdk.pg.devDiag') === '1'; } catch { return false; }
+        };
+        let lastSubStatusMsg = 'Experimental';
+        let lastSubStatusDetail = '';
+        const applySubStatusUi = (msg, { detail = '', level = 'info' } = {}) => {
+          const base = String(msg ?? '');
+          const extra = String(detail ?? '').trim();
+          lastSubStatusMsg = base;
+          lastSubStatusDetail = extra;
+          const verbose = isSubDevDiagOn();
+          subStatusEl.classList.toggle('is-verbose', verbose);
+          subtitleBar.classList.toggle('is-verbose', verbose);
+          const rendered = verbose && extra ? `${base} — ${extra}` : base;
+          subStatusEl.textContent = rendered;
+          subStatusEl.title = extra ? `${base}\n${extra}` : base;
+          if (verbose && (base || extra)) {
+            const fn = level === 'error' ? console.error : (level === 'warn' ? console.warn : console.info);
+            fn?.(`[RDK.PG SubDiag] ${rendered}`);
+          }
+        };
+        const setSubStatus = (msg, opts = undefined) => {
+          applySubStatusUi(msg, opts);
+        };
+        const onDevDiagChange = () => applySubStatusUi(lastSubStatusMsg, { detail: lastSubStatusDetail });
+        window.addEventListener('rdk-pg:dev-diag-change', onDevDiagChange);
+        cleanups.push(() => window.removeEventListener('rdk-pg:dev-diag-change', onDevDiagChange));
+        setSubStatus('Experimental');
 
         subtitleBar.append(subAsrSelect, subEngineSelect, subModeSelect, subRunBtn, subStatusEl);
 
@@ -1477,6 +1518,203 @@ export async function renderVideoUiView(containers, {
           scrub.value = next;
         };
 
+        const SUB_STYLE_KEY = 'rdk.pg.subtitleStyle';
+        const SUB_FONT_KEY = 'rdk.pg.subtitleFont';
+        const SUB_OFFSET_KEY = 'rdk.pg.subtitleOffsetMs';
+        const SUB_TAIL_KEY = 'rdk.pg.subtitleTailMs';
+        const SUB_OVERLAP_KEY = 'rdk.pg.subtitleOverlapMode';
+        const SUB_AUDIO_PRESET_KEY = 'rdk.pg.subtitleAudioPreset';
+        const SUB_CONTEXT_TAGS_KEY = 'rdk.pg.subtitleContextTags';
+        const SUB_CONTEXT_MODE_KEY = 'rdk.pg.subtitleContextMode';
+        let subtitleStyle = (() => {
+          try { return localStorage.getItem(SUB_STYLE_KEY) || 'classic'; } catch { return 'classic'; }
+        })();
+        let subtitleFont = (() => {
+          try { return localStorage.getItem(SUB_FONT_KEY) || 'sans'; } catch { return 'sans'; }
+        })();
+        let subtitleOffsetMs = (() => {
+          try {
+            const raw = localStorage.getItem(SUB_OFFSET_KEY);
+            const n = raw !== null ? Number(raw) : -350;
+            return Number.isFinite(n) ? n : -350;
+          } catch { return -350; }
+        })();
+        let subtitleTailMs = (() => {
+          try {
+            const raw = localStorage.getItem(SUB_TAIL_KEY);
+            const n = raw !== null ? Number(raw) : 250;
+            return Number.isFinite(n) ? Math.max(0, n) : 250;
+          } catch { return 250; }
+        })();
+        let subtitleOverlapMode = (() => {
+          try {
+            const raw = localStorage.getItem(SUB_OVERLAP_KEY);
+            return raw === 'carousel' ? 'carousel' : 'queue';
+          } catch { return 'queue'; }
+        })();
+        let subtitleAudioPreset = (() => {
+          try {
+            const raw = localStorage.getItem(SUB_AUDIO_PRESET_KEY);
+            return (raw === 'norm16k' || raw === 'bandpass16k') ? raw : 'raw16k';
+          } catch { return 'raw16k'; }
+        })();
+        let subtitleContextTags = (() => {
+          try {
+            return localStorage.getItem(SUB_CONTEXT_TAGS_KEY) !== 'off';
+          } catch { return true; }
+        })();
+        let subtitleContextMode = (() => {
+          try {
+            const raw = localStorage.getItem(SUB_CONTEXT_MODE_KEY);
+            return (raw === 'yamnet' || raw === 'diarize' || raw === 'both') ? raw : 'none';
+          } catch { return 'none'; }
+        })();
+        const formatCueMetaLabel = (cue) => {
+          if (!subtitleContextTags || !cue || typeof cue !== 'object') return '';
+          const actor = String(cue.speaker || cue.actor || cue.subject || '').trim();
+          const tag = Array.isArray(cue.tags) && cue.tags.length ? `#${cue.tags[0]}` : '';
+          return [actor, tag].filter(Boolean).join(' · ');
+        };
+        const applySubtitleOverlayClasses = () => {
+          subtitleOverlay.classList.remove(
+            'sub-style-classic', 'sub-style-typewriter', 'sub-style-typespan', 'sub-style-teleprompter',
+            'sub-font-sans', 'sub-font-serif', 'sub-font-mono'
+          );
+          subtitleOverlay.classList.add(`sub-style-${subtitleStyle}`, `sub-font-${subtitleFont}`);
+          const activeLang = subModeSelect.value === 'en' ? 'en' : subTargetLang;
+          subtitleOverlay.dir = isRtlLanguage(activeLang) ? 'rtl' : 'ltr';
+        };
+        applySubtitleOverlayClasses();
+        const formatCueDisplay = (cue, mode) => {
+          const trEntry = cue?.translations?.[`${subTargetLang}:${selectedSubEngine}`]
+            || cue?.translations?.[subTargetLang];
+          const trText = typeof trEntry === 'string' ? trEntry : (trEntry?.text || '');
+          const enText = cue?.text || '';
+          if (mode === 'en') return enText;
+          if (mode === 'both') return trText ? `${enText}\n${trText}` : enText;
+          return trText || enText;
+        };
+        const emitCachedTranscript = (v, vKey, cues) => {
+          if (typeof window === 'undefined' || !v || !Array.isArray(cues) || !cues.length) return;
+          window.dispatchEvent(new CustomEvent('rdk-pg:video-transcripts-updated', {
+            detail: {
+              key: vKey,
+              title: v.name || v.path || vKey,
+              videoRef: v.path || v.name || vKey,
+              projectTitle: config?.name || config?.title || 'RDK.PG Video',
+              cues,
+              engineId: selectedSubEngine,
+              asrModelId: selectedSubAsr,
+              targetLang: subTargetLang,
+            },
+          }));
+        };
+        const onSubtitleStyleChange = (ev) => {
+          const d = ev?.detail || {};
+          if (d.style) subtitleStyle = d.style;
+          if (d.font) subtitleFont = d.font;
+          if (d.offsetMs !== undefined && Number.isFinite(Number(d.offsetMs))) {
+            subtitleOffsetMs = Number(d.offsetMs);
+          }
+          if (d.tailMs !== undefined && Number.isFinite(Number(d.tailMs))) {
+            subtitleTailMs = Math.max(0, Number(d.tailMs));
+          }
+          if (d.overlapMode === 'queue' || d.overlapMode === 'carousel') {
+            subtitleOverlapMode = d.overlapMode;
+          }
+          if (d.audioPreset && (d.audioPreset === 'raw16k' || d.audioPreset === 'norm16k' || d.audioPreset === 'bandpass16k')) {
+            if (d.audioPreset !== subtitleAudioPreset) {
+              subtitleAudioPreset = d.audioPreset;
+              forceAsrOnNextRun = true;
+            }
+          }
+          if (d.contextTags !== undefined) {
+            subtitleContextTags = d.contextTags !== 'off' && Boolean(d.contextTags);
+          }
+          if (d.contextMode && (d.contextMode === 'none' || d.contextMode === 'yamnet' || d.contextMode === 'diarize' || d.contextMode === 'both')) {
+            if (d.contextMode !== subtitleContextMode) {
+              subtitleContextMode = d.contextMode;
+              forceAsrOnNextRun = true;
+            }
+          }
+          applySubtitleOverlayClasses();
+          updateReadout(currentIdx);
+        };
+        window.addEventListener('rdk-pg:subtitle-style-change', onSubtitleStyleChange);
+        cleanups.push(() => window.removeEventListener('rdk-pg:subtitle-style-change', onSubtitleStyleChange));
+
+        let tpViewportEl = null;
+        let tpTrackEl = null;
+        let tpDockEl = null;
+        let tpDockFillEl = null;
+        let tpDockTimeEl = null;
+        let tpDockLabelEl = null;
+        let tpLineEls = [];
+        let tpBarFillEls = [];
+        let tpSignature = '';
+        let tpLastIdx = -999;
+        let tpLastFocusIdx = -1;
+        let tpLastPctKey = '';
+        let tpRafId = 0;
+
+        const clearTpTrack = () => {
+          if (tpRafId) {
+            cancelAnimationFrame(tpRafId);
+            tpRafId = 0;
+          }
+          tpViewportEl = null;
+          tpTrackEl = null;
+          tpDockEl = null;
+          tpDockFillEl = null;
+          tpDockTimeEl = null;
+          tpDockLabelEl = null;
+          tpLineEls = [];
+          tpBarFillEls = [];
+          tpSignature = '';
+          tpLastIdx = -999;
+          tpLastFocusIdx = -1;
+          tpLastPctKey = '';
+        };
+
+        const syncTpScrollPosition = (focusIdx) => {
+          if (!tpTrackEl || !tpViewportEl || !tpLineEls.length) return;
+          const safeIdx = Math.max(0, Math.min(tpLineEls.length - 1, focusIdx));
+          const targetEl = tpLineEls[safeIdx];
+          if (!targetEl) return;
+          const viewH = tpViewportEl.clientHeight || 0;
+          const lineTop = targetEl.offsetTop || 0;
+          const lineH = targetEl.offsetHeight || 22;
+          const shiftY = viewH > 0
+            ? Math.max(0, Math.round(lineTop - (viewH - lineH) / 2))
+            : Math.max(0, (safeIdx - 1) * lineH);
+          tpTrackEl.style.transform = `translate3d(0, -${shiftY}px, 0)`;
+        };
+
+        const appendTypeSpanLine = (parent, text, entry, nowMs, { useWordTimings = false, className = '' } = {}) => {
+          const lineEl = document.createElement('span');
+          lineEl.className = className ? `sub-typespan-line ${className}` : 'sub-typespan-line';
+          const resTs = computeTypeSpanTokens(text, entry, nowMs, { useWordTimings });
+          resTs.tokens.forEach((tok, idx) => {
+            if (idx > 0) lineEl.appendChild(document.createTextNode(' '));
+            const wEl = document.createElement('span');
+            wEl.className = `sub-typespan-word is-${tok.state}`;
+            wEl.textContent = tok.text;
+            lineEl.appendChild(wEl);
+          });
+          parent.appendChild(lineEl);
+          return resTs.done;
+        };
+
+        const renderTypewriterLine = (parent, text, entry, nowMs, { useWordTimings = false, className = '' } = {}) => {
+          const lineEl = document.createElement('span');
+          lineEl.className = className ? `sub-type-line ${className}` : 'sub-type-line';
+          const tw = computeTypewriterVisibleText(text, entry, nowMs, { useWordTimings });
+          lineEl.textContent = tw.text;
+          if (!tw.done) lineEl.classList.add('is-typing');
+          parent.appendChild(lineEl);
+          return tw.done;
+        };
+
         const updateReadout = (idx) => {
           const nextCur = fmtTime(idx / fps);
           if (lastCurTimeText !== nextCur) {
@@ -1502,23 +1740,202 @@ export async function renderVideoUiView(containers, {
           if (videoTextEnabled && activeVideo) {
             const vKey = getVideoKey(activeVideo, activeIdx);
             const cues = subtitleCuesByKey.get(vKey);
-            const activeCue = cues ? findActiveCue(cues, (idx / fps) * 1000) : null;
-            if (activeCue) {
+            const nowMs = (idx / fps) * 1000;
+            if (cues?.length) {
               const mode = subModeSelect.value || 'es';
-              const trEntry = activeCue.translations?.[`${subTargetLang}:${selectedSubEngine}`]
-                || activeCue.translations?.[subTargetLang];
-              const trText = typeof trEntry === 'string' ? trEntry : (trEntry?.text || '');
-              const enText = activeCue.text || '';
-              let line = '';
-              if (mode === 'en') line = enText;
-              else if (mode === 'both') line = trText ? `${enText}\n${trText}` : enText;
-              else line = trText || enText;
-              subtitleOverlay.textContent = line;
-              subtitleOverlay.hidden = !line;
+              const timingOpts = {
+                leadMs: subtitleOffsetMs,
+                tailMs: subtitleTailMs,
+                overlapMode: subtitleOverlapMode,
+              };
+              const res = findActiveCuesWithTiming(cues, nowMs, timingOpts);
+              const activeSet = new Set(res.activeCues.map((a) => a.index));
+              if (subtitleStyle === 'teleprompter') {
+                const lines = cues.map((c) => formatCueDisplay(c, mode));
+                const metaSig = cues.map((c) => formatCueMetaLabel(c)).join('\u0002');
+                const sig = `${vKey}|${mode}|${subTargetLang}|${selectedSubEngine}|${lines.join('\u0001')}|${metaSig}`;
+                const focusIdx = res.primary
+                  ? res.primary.index
+                  : (res.nextIndex >= 0 ? res.nextIndex : Math.max(0, res.prevIndex));
+                if (!tpTrackEl || !tpViewportEl || !tpDockEl || tpSignature !== sig || tpViewportEl.parentElement !== subtitleOverlay) {
+                  subtitleOverlay.textContent = '';
+                  tpViewportEl = document.createElement('div');
+                  tpViewportEl.className = 'sub-tp-viewport';
+                  tpTrackEl = document.createElement('div');
+                  tpTrackEl.className = 'sub-tp-track';
+                  tpBarFillEls = [];
+                  tpLineEls = lines.map((txt, cIdx) => {
+                    const sp = document.createElement('span');
+                    sp.className = 'sub-tp-line';
+                    const metaLabel = formatCueMetaLabel(cues[cIdx]);
+                    if (metaLabel) {
+                      const badge = document.createElement('span');
+                      badge.className = 'sub-meta-badge';
+                      badge.textContent = metaLabel;
+                      sp.appendChild(badge);
+                    }
+                    sp.appendChild(document.createTextNode(txt || ' '));
+                    const bar = document.createElement('span');
+                    bar.className = 'sub-tp-bar';
+                    const fill = document.createElement('span');
+                    fill.className = 'sub-tp-bar-fill';
+                    bar.appendChild(fill);
+                    sp.appendChild(bar);
+                    tpBarFillEls.push(fill);
+                    tpTrackEl.appendChild(sp);
+                    return sp;
+                  });
+                  tpViewportEl.appendChild(tpTrackEl);
+                  // Persistent bottom cooldown dock sits outside the scrolling viewport so line wrapping
+                  // or live streaming cue rebuilds can never clip or hide the countdown bar.
+                  tpDockEl = document.createElement('div');
+                  tpDockEl.className = 'sub-tp-dock';
+                  const dockBar = document.createElement('span');
+                  dockBar.className = 'sub-tp-dock-bar';
+                  tpDockFillEl = document.createElement('span');
+                  tpDockFillEl.className = 'sub-tp-dock-fill';
+                  dockBar.appendChild(tpDockFillEl);
+                  tpDockLabelEl = document.createElement('span');
+                  tpDockLabelEl.className = 'sub-tp-dock-label';
+                  tpDockTimeEl = document.createElement('span');
+                  tpDockTimeEl.className = 'sub-tp-dock-time';
+                  tpDockEl.append(tpDockLabelEl, dockBar, tpDockTimeEl);
+                  subtitleOverlay.append(tpViewportEl, tpDockEl);
+                  tpSignature = sig;
+                  tpLastIdx = -999;
+                  tpLastPctKey = '';
+                }
+                const stateKey = `${res.inGap ? 'g' : 'a'}:${[...activeSet].join(',')}:${focusIdx}`;
+                if (tpLastIdx !== stateKey || tpLastFocusIdx !== focusIdx) {
+                  tpLastIdx = stateKey;
+                  tpLastFocusIdx = focusIdx;
+                  tpLineEls.forEach((sp, i) => {
+                    const isActive = activeSet.has(i);
+                    const isNextUp = res.inGap && res.nextIndex === i;
+                    const isPast = !isActive && (!res.inGap
+                      ? (res.primary ? i < res.primary.index : false)
+                      : (res.prevIndex >= 0 && i <= res.prevIndex));
+                    sp.classList.toggle('is-active', Boolean(isActive));
+                    sp.classList.toggle('is-next-up', Boolean(isNextUp));
+                    sp.classList.toggle('is-past', Boolean(isPast));
+                    sp.classList.toggle('is-future', !isActive && !isPast && !isNextUp);
+                    if (!isNextUp && sp.hasAttribute('data-tp-countdown')) {
+                      sp.removeAttribute('data-tp-countdown');
+                    }
+                  });
+                  syncTpScrollPosition(focusIdx);
+                  if (tpRafId) cancelAnimationFrame(tpRafId);
+                  tpRafId = requestAnimationFrame(() => {
+                    tpRafId = 0;
+                    syncTpScrollPosition(tpLastFocusIdx);
+                  });
+                }
+                // Shrinking countdown bar on active cue (remaining time) or next-up cue (time until start).
+                let barIdx = -1;
+                let barRatio = 0;
+                let countdownLabel = '';
+                let dockTag = 'IDLE';
+                if (!res.inGap && res.primary) {
+                  barIdx = res.primary.index;
+                  const span = Math.max(100, res.primary.endMs - res.primary.startMs);
+                  const remMs = Math.max(0, res.primary.endMs - nowMs);
+                  barRatio = Math.max(0, Math.min(1, remMs / span));
+                  countdownLabel = `${(remMs / 1000).toFixed(1)}s`;
+                  dockTag = `${barIdx + 1}/${cues.length}`;
+                } else if (res.inGap && res.nextIndex >= 0) {
+                  barIdx = res.nextIndex;
+                  const nextWin = computeEffectiveCueWindow(cues, res.nextIndex, timingOpts);
+                  const prevEnd = res.prevIndex >= 0
+                    ? computeEffectiveCueWindow(cues, res.prevIndex, timingOpts).endMs
+                    : 0;
+                  const gapSpan = Math.max(100, nextWin.startMs - prevEnd);
+                  const remMs = Math.max(0, nextWin.startMs - nowMs);
+                  barRatio = Math.max(0, Math.min(1, remMs / gapSpan));
+                  countdownLabel = `${(remMs / 1000).toFixed(1)}s`;
+                  dockTag = `NEXT ${res.nextIndex + 1}/${cues.length}`;
+                }
+                const pctKey = `${res.inGap ? 'g' : 'a'}:${barIdx}:${Math.round(barRatio * 100)}:${countdownLabel}:${dockTag}`;
+                if (pctKey !== tpLastPctKey) {
+                  tpLastPctKey = pctKey;
+                  tpBarFillEls.forEach((fill, i) => {
+                    fill.style.transform = i === barIdx ? `scaleX(${barRatio.toFixed(3)})` : 'scaleX(0)';
+                  });
+                  if (tpDockEl && tpDockFillEl && tpDockTimeEl && tpDockLabelEl) {
+                    tpDockEl.classList.toggle('is-next-up', Boolean(res.inGap && res.nextIndex >= 0));
+                    tpDockEl.classList.toggle('is-active', Boolean(!res.inGap && res.primary));
+                    tpDockFillEl.style.transform = `scaleX(${barRatio.toFixed(3)})`;
+                    tpDockTimeEl.textContent = countdownLabel || '—';
+                    tpDockLabelEl.textContent = dockTag;
+                  }
+                  if (barIdx >= 0 && res.inGap && countdownLabel && tpLineEls[barIdx]) {
+                    tpLineEls[barIdx].setAttribute('data-tp-countdown', countdownLabel);
+                  }
+                }
+                subtitleOverlay.classList.remove('is-typing');
+                subtitleOverlay.hidden = false;
+              } else {
+                if (tpTrackEl) clearTpTrack();
+                if (!res.inGap && res.activeCues.length) {
+                  subtitleOverlay.textContent = '';
+                  subtitleOverlay.classList.toggle('is-bilingual', mode === 'both');
+                  let anyTyping = false;
+                  const stack = res.activeCues.length > 1 ? document.createElement('div') : null;
+                  if (stack) stack.className = 'sub-cue-stack';
+                  for (const entry of res.activeCues) {
+                    const enText = entry.cue?.text || '';
+                    const trEntry = entry.cue?.translations?.[`${subTargetLang}:${selectedSubEngine}`]
+                      || entry.cue?.translations?.[subTargetLang];
+                    const trText = typeof trEntry === 'string' ? trEntry : (trEntry?.text || '');
+                    const fullLine = formatCueDisplay(entry.cue, mode);
+                    if (!fullLine) continue;
+                    const row = stack ? document.createElement('span') : subtitleOverlay;
+                    if (stack) row.className = 'sub-cue-entry';
+                    const metaLabel = formatCueMetaLabel(entry.cue);
+                    if (metaLabel) {
+                      const badge = document.createElement('span');
+                      badge.className = 'sub-meta-badge';
+                      badge.textContent = metaLabel;
+                      row.appendChild(badge);
+                    }
+                    if (subtitleStyle === 'typespan') {
+                      if (mode === 'both' && enText && trText) {
+                        const d1 = appendTypeSpanLine(row, enText, entry, nowMs, { useWordTimings: true, className: 'is-source' });
+                        const d2 = appendTypeSpanLine(row, trText, entry, nowMs, { useWordTimings: false, className: 'is-target' });
+                        if (!d1 || !d2) anyTyping = true;
+                      } else {
+                        const d1 = appendTypeSpanLine(row, fullLine, entry, nowMs, { useWordTimings: mode === 'en' });
+                        if (!d1) anyTyping = true;
+                      }
+                    } else if (subtitleStyle === 'typewriter') {
+                      if (mode === 'both' && enText && trText) {
+                        // Both lines use synchronized character cadence so EN never jumps ahead of ES.
+                        const d1 = renderTypewriterLine(row, enText, entry, nowMs, { useWordTimings: false, className: 'is-source' });
+                        const d2 = renderTypewriterLine(row, trText, entry, nowMs, { useWordTimings: false, className: 'is-target' });
+                        if (!d1 || !d2) anyTyping = true;
+                      } else {
+                        const d1 = renderTypewriterLine(row, fullLine, entry, nowMs, { useWordTimings: false });
+                        if (!d1) anyTyping = true;
+                      }
+                    } else {
+                      row.appendChild(document.createTextNode(fullLine));
+                    }
+                    if (stack && subtitleStyle === 'typewriter' && anyTyping) row.classList.add('is-typing-row');
+                    if (stack) stack.appendChild(row);
+                  }
+                  if (stack) subtitleOverlay.appendChild(stack);
+                  subtitleOverlay.classList.remove('is-typing');
+                  subtitleOverlay.hidden = !subtitleOverlay.textContent;
+                } else {
+                  subtitleOverlay.classList.remove('is-typing', 'is-bilingual');
+                  subtitleOverlay.hidden = true;
+                }
+              }
             } else {
+              if (tpTrackEl) clearTpTrack();
               subtitleOverlay.hidden = true;
             }
           } else {
+            if (tpTrackEl) clearTpTrack();
             subtitleOverlay.hidden = true;
           }
         };
@@ -2047,10 +2464,21 @@ export async function renderVideoUiView(containers, {
               applyAudioPrefs(el);
               audioCache.set(key, { url, blob: wav, el });
               if (activeVideo === targetVideo && selectedAudioCh === targetCh && selectedExternalAudio === targetExt) {
+                const prevAudio = audioEl;
+                const shouldResume = Boolean(playing && prevAudio && !prevAudio.paused);
+                const resumeTime = prevAudio && Number.isFinite(prevAudio.currentTime)
+                  ? prevAudio.currentTime
+                  : currentIdx / Math.max(1, fps);
                 disposeStreamAudio();
                 audioEl = el;
                 audioUrl = url;
                 audioBlob = wav;
+                if (shouldResume) {
+                  el.currentTime = Math.max(0, resumeTime);
+                  el.playbackRate = playbackRate;
+                  applyAudioPrefs(el);
+                  el.play().catch(() => {});
+                }
               }
               return el;
             })().finally(() => { audioLoading = null; });
@@ -2126,11 +2554,13 @@ export async function renderVideoUiView(containers, {
               return;
             }
 
-            const audioActive = a && Number.isFinite(a.currentTime);
-            const audioEnded = Boolean(audioActive && a.ended);
+            // Read live audioEl every frame so swapping streamPlayer -> WAV Audio during CC Translate stays audible.
+            const liveAudio = audioEl;
+            const audioActive = liveAudio && Number.isFinite(liveAudio.currentTime);
+            const audioEnded = Boolean(audioActive && liveAudio.ended);
             let elapsedS;
-            if (audioActive && !a.paused && !audioEnded && a.currentTime > 0) {
-              elapsedS = a.currentTime;
+            if (audioActive && !liveAudio.paused && !audioEnded && liveAudio.currentTime > 0) {
+              elapsedS = liveAudio.currentTime;
               startMs = performance.now() - (elapsedS * 1000) / playbackRate;
             } else {
               elapsedS = ((performance.now() - startMs) / 1000) * playbackRate;
@@ -2488,10 +2918,12 @@ export async function renderVideoUiView(containers, {
 
         const setSubtitleRunningUi = (running) => {
           subtitleBusy = Boolean(running);
-          subRunBtn.textContent = running ? 'Stop' : 'CC · Translate';
+          const skipTr = subModeSelect.value === 'en';
+          subRunBtn.textContent = running ? 'Stop' : (skipTr ? 'CC · Transcribe' : 'CC · Translate');
           subRunBtn.classList.toggle('active', Boolean(running));
           subRunBtn.disabled = false;
           subAsrSelect.disabled = Boolean(running);
+          subEngineSelect.disabled = skipTr;
         };
 
         const runSubtitleTranslation = async ({ forceRetranscribe = false } = {}) => {
@@ -2503,17 +2935,29 @@ export async function renderVideoUiView(containers, {
           const v = activeVideo;
           const vKey = getVideoKey(v, activeIdx);
           const asrModelId = subAsrSelect.value || 'tinyasr';
+          const wantsTranslation = subModeSelect.value !== 'en';
           const engId = subEngineSelect.value || 'bergamot';
           selectedSubAsr = asrModelId;
           selectedSubEngine = engId;
           try { localStorage.setItem(SUB_ASR_KEY, asrModelId); } catch { /* ignore */ }
           try { localStorage.setItem(SUB_ENGINE_KEY, engId); } catch { /* ignore */ }
-          const avail = getEngineAvailability(engId, { sourceLang: 'en', targetLang: subTargetLang });
-          if (!avail.available) {
-            subStatusEl.textContent = avail.reason === 'firefox-unexposed'
-              ? 'Firefox: use Bergamot'
-              : 'Engine unavailable';
-            return;
+          if (wantsTranslation) {
+            const avail = getEngineAvailability(engId, { sourceLang: 'en', targetLang: subTargetLang });
+            if (!avail.available) {
+              setSubStatus(avail.reason === 'firefox-unexposed'
+                ? 'Firefox: use Bergamot'
+                : 'Engine unavailable');
+              return;
+            }
+            // Pre-warm Chrome Native Translator inside the click gesture before async waits expire activation.
+            if (engId === 'native-translator') {
+              void warmNativeTranslator('en', subTargetLang, (msg) => {
+                if (activeVideo === v) setSubStatus(msg);
+              });
+            }
+            if (engId === 'nllb-200-600m' && isFirefoxBrowser()) {
+              setSubStatus('Note: NLLB-200 uses heavy WASM RAM on Firefox — Opus ES is safer');
+            }
           }
 
           const shouldRetranscribe = forceRetranscribe || forceAsrOnNextRun;
@@ -2523,12 +2967,13 @@ export async function renderVideoUiView(containers, {
           setSubtitleRunningUi(true);
 
           try {
+            let runSummary = null;
             let cues = !shouldRetranscribe ? subtitleCuesByKey.get(vKey) : null;
             if (!cues?.length) {
               if (!hasActiveAudioSource(v)) {
                 throw new Error('No audio track found in this video.');
               }
-              subStatusEl.textContent = 'Extracting audio…';
+              setSubStatus('Extracting audio…');
               await ensureAudio({ requireBlob: true });
               if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
               if (!audioBlob) throw new Error('Audio WAV export unavailable.');
@@ -2538,25 +2983,36 @@ export async function renderVideoUiView(containers, {
                 engineId: engId,
                 getEngineId: () => selectedSubEngine,
                 sourceLang: 'en',
-                targetLang: subTargetLang,
+                targetLang: wantsTranslation ? subTargetLang : 'en',
+                audioPreset: subtitleAudioPreset,
+                contextMode: subtitleContextMode,
+                skipTranslation: !wantsTranslation,
                 prioritySec: currentIdx / Math.max(1, fps),
                 glossary: subtitleGlossary,
                 signal: controller.signal,
                 onStatus: (msg) => {
                   if (!controller.signal.aborted && activeVideo === v) {
-                    subStatusEl.textContent = msg;
+                    setSubStatus(msg, { detail: `asr=${asrModelId} prep=${subtitleAudioPreset} ctx=${subtitleContextMode} eng=${selectedSubEngine || engId} mode=${subModeSelect.value} clip=${vKey}` });
                   }
                 },
-                onCuesUpdate: (accumulated) => {
+                onCuesUpdate: (accumulated, meta = null) => {
                   if (controller.signal.aborted || activeVideo !== v) return;
                   subtitleCuesByKey.set(vKey, accumulated);
+                  emitCachedTranscript(v, vKey, accumulated);
                   fillExportOptions(hasActiveAudioSource(v), accumulated.length > 0);
+                  if (isSubDevDiagOn() && meta) {
+                    console.info(`[RDK.PG SubDiag] cues=${accumulated.length} win=${meta.completedWindows}/${meta.totalWindows} eng=${meta.engineId} trErr=${meta.translationErrors || 0}${meta.lastTranslationError ? ` (${meta.lastTranslationError})` : ''}`);
+                  }
                   updateReadout(currentIdx);
+                },
+                onSummary: (summary) => {
+                  runSummary = summary;
                 },
               });
               if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
               subtitleCuesByKey.set(vKey, cues);
-            } else {
+              emitCachedTranscript(v, vKey, cues);
+            } else if (wantsTranslation) {
               await translateCues(cues, {
                 engineId: selectedSubEngine || engId,
                 sourceLang: 'en',
@@ -2565,25 +3021,50 @@ export async function renderVideoUiView(containers, {
                 signal: controller.signal,
                 onStatus: (msg) => {
                   if (!controller.signal.aborted && activeVideo === v) {
-                    subStatusEl.textContent = msg;
+                    setSubStatus(msg);
                   }
                 },
               });
             }
             if (activeVideo !== v) return;
             if (!cues.length) {
-              subStatusEl.textContent = 'No speech detected';
+              const chTag = selectedAudioCh !== null ? `ch ${selectedAudioCh}` : 'audio';
+              const rms = runSummary ? runSummary.rms.toFixed(3) : null;
+              const peak = runSummary ? runSummary.peak.toFixed(3) : null;
+              const quietHint = runSummary && runSummary.peak < 0.05 ? ' · quiet — try Whisper Base' : '';
+              setSubStatus(rms !== null
+                ? `No speech detected (${chTag} · RMS ${rms} · peak ${peak}${quietHint})`
+                : 'No speech detected');
               return;
             }
-            subStatusEl.textContent = `${cues.length} cues · ${asrModelId} · ${selectedSubEngine}`;
+            if (wantsTranslation && runSummary?.translationErrors > 0) {
+              const rawErr = String(runSummary.lastTranslationError || 'failed');
+              const shortErr = rawErr.slice(0, 72);
+              setSubStatus(`${cues.length} cues · ${asrModelId} (EN only — ${selectedSubEngine}: ${shortErr})`, {
+                detail: `errors=${runSummary.translationErrors} rms=${runSummary.rms?.toFixed?.(3) ?? '?'} peak=${runSummary.peak?.toFixed?.(3) ?? '?'} ${rawErr}`,
+                level: 'warn',
+              });
+            } else {
+              const ctxParts = [];
+              if (runSummary?.speakerCount) ctxParts.push(`${runSummary.speakerCount} spk`);
+              if (runSummary?.contextEvents) ctxParts.push(`${runSummary.contextEvents} ev`);
+              const ctxTag = ctxParts.length ? ` · ${ctxParts.join(' · ')}` : '';
+              const extraDiag = runSummary
+                ? `dur=${runSummary.durationSec?.toFixed?.(1) ?? '?'}s rms=${runSummary.rms?.toFixed?.(3) ?? '?'} peak=${runSummary.peak?.toFixed?.(3) ?? '?'} ctx=${subtitleContextMode} spk=${runSummary.speakerCount || 0} ev=${runSummary.contextEvents || 0}${runSummary.contextError ? ` ctxErr=${runSummary.contextError}` : ''} style=${subtitleStyle}`
+                : `style=${subtitleStyle}`;
+              setSubStatus(wantsTranslation
+                ? `${cues.length} cues · ${asrModelId} · ${selectedSubEngine}${ctxTag}`
+                : `${cues.length} cues · ${asrModelId} (EN)${ctxTag}`, { detail: extraDiag });
+            }
+            emitCachedTranscript(v, vKey, cues);
             fillExportOptions(hasActiveAudioSource(v), true);
             updateReadout(currentIdx);
           } catch (err) {
             if (err?.name === 'AbortError') {
               const partial = subtitleCuesByKey.get(vKey);
-              subStatusEl.textContent = partial?.length ? `${partial.length} cues (stopped)` : 'Stopped';
+              setSubStatus(partial?.length ? `${partial.length} cues (stopped)` : 'Stopped');
             } else {
-              subStatusEl.textContent = err?.message || 'Subtitle error';
+              setSubStatus(err?.message || 'Subtitle error');
             }
           } finally {
             if (subAbortController === controller) {
@@ -2593,6 +3074,7 @@ export async function renderVideoUiView(containers, {
           }
         };
 
+        syncSubtitleModeUi();
         subRunBtn.addEventListener('click', () => { void runSubtitleTranslation({ forceRetranscribe: false }); });
         subAsrSelect.addEventListener('change', () => {
           selectedSubAsr = subAsrSelect.value || 'tinyasr';
@@ -2606,11 +3088,15 @@ export async function renderVideoUiView(containers, {
             updateReadout(currentIdx);
             return;
           }
-          if (activeVideo && subtitleCuesByKey.get(getVideoKey(activeVideo, activeIdx))?.length) {
+          if (subModeSelect.value !== 'en' && activeVideo && subtitleCuesByKey.get(getVideoKey(activeVideo, activeIdx))?.length) {
             void runSubtitleTranslation({ forceRetranscribe: false });
           }
         });
-        subModeSelect.addEventListener('change', () => updateReadout(currentIdx));
+        subModeSelect.addEventListener('change', () => {
+          syncSubtitleModeUi();
+          applySubtitleOverlayClasses();
+          updateReadout(currentIdx);
+        });
 
         const onVideoTextToggle = (ev) => {
           videoTextEnabled = Boolean(ev?.detail?.enabled);

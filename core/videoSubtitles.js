@@ -163,37 +163,57 @@ function getSubtitleWorker() {
   return subWorker;
 }
 
-function callSubtitleWorker(payload, { onStatus = null, onChunkCues = null, signal = null, timeoutMs = 180000 } = {}) {
+function callSubtitleWorker(payload, { onStatus = null, onChunkCues = null, signal = null, timeoutMs = 180000, maxTimeoutMs = 600000 } = {}) {
   const worker = getSubtitleWorker();
   if (!worker) return Promise.reject(new Error('Web Worker unavailable in this environment.'));
   if (signal?.aborted) return Promise.reject(new DOMException('Cancelled', 'AbortError'));
   const id = ++subWorkerSeq;
   return new Promise((resolve, reject) => {
     let abortHandler = null;
+    let idleTimer = null;
+    let hardTimer = null;
+    const clearTimers = () => {
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+    };
     const cleanup = () => {
+      clearTimers();
       if (abortHandler && signal) signal.removeEventListener('abort', abortHandler);
     };
-    const timer = timeoutMs > 0
-      ? setTimeout(() => {
-          if (subWorkerPending.has(id)) {
-            subWorkerPending.delete(id);
-            cleanup();
-            resetSubtitleWorker('Subtitle worker timeout');
-            reject(new Error('Subtitle worker timed out.'));
-          }
-        }, timeoutMs)
-      : null;
+    const failTimeout = () => {
+      if (!subWorkerPending.has(id)) return;
+      subWorkerPending.delete(id);
+      cleanup();
+      resetSubtitleWorker('Subtitle worker timeout');
+      reject(new Error('Subtitle worker timed out.'));
+    };
+    const bumpIdleTimer = () => {
+      if (timeoutMs <= 0) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(failTimeout, timeoutMs);
+    };
+    bumpIdleTimer();
+    if (maxTimeoutMs > 0) hardTimer = setTimeout(failTimeout, maxTimeoutMs);
     subWorkerPending.set(id, {
-      onStatus,
-      onChunkCues,
+      onStatus: (msg) => {
+        // Active downloads/inference emit status updates: keep the idle watchdog alive.
+        bumpIdleTimer();
+        onStatus?.(msg);
+      },
+      onChunkCues: (data) => {
+        bumpIdleTimer();
+        onChunkCues?.(data);
+      },
       resolve: (data) => {
-        if (timer) clearTimeout(timer);
         cleanup();
         resolve(data);
       },
       reject: (err) => {
-        if (timer) clearTimeout(timer);
         cleanup();
+        // Reset worker on fatal WASM OOM/abort so the corrupted Emscripten heap is not reused.
+        if (/out of WASM memory|Aborted\(\)|memory access out of bounds/i.test(String(err?.message || ''))) {
+          resetSubtitleWorker('WASM abort reset');
+        }
         reject(err);
       },
     });
@@ -201,8 +221,9 @@ function callSubtitleWorker(payload, { onStatus = null, onChunkCues = null, sign
       abortHandler = () => {
         if (subWorkerPending.has(id)) {
           subWorkerPending.delete(id);
-          if (timer) clearTimeout(timer);
-          resetSubtitleWorker('Cancelled');
+          cleanup();
+          // Cooperative cancel: keep worker & loaded WASM/ONNX models warm in RAM.
+          try { subWorker?.postMessage({ type: 'cancel', id }); } catch { /* ignore */ }
           reject(new DOMException('Cancelled', 'AbortError'));
         }
       };
@@ -345,6 +366,10 @@ export function cuesToPlotTranscriptDB(cues = [], {
       source: cue.source || 'asr',
     };
     if (cue.speaker) unit.speaker = cue.speaker;
+    if (cue.actor) unit.actor = cue.actor;
+    if (cue.subject) unit.subject = cue.subject;
+    if (Array.isArray(cue.tags) && cue.tags.length) unit.tags = [...cue.tags];
+    if (cue.origin) unit.origin = cue.origin;
     if (cue.tone) unit.tone = cue.tone;
     if (Number.isFinite(Number(cue.confidence))) unit.confidence = Math.max(0, Math.min(1, Number(cue.confidence)));
     if (cue.translations && typeof cue.translations === 'object') unit.translations = cue.translations;
@@ -370,6 +395,71 @@ export function cuesToPlotTranscriptDB(cues = [], {
   return payload;
 }
 
+export function computeEffectiveCueWindow(cues, i, { leadMs = 0, tailMs = 0, overlapMode = 'queue' } = {}) {
+  const c = cues[i];
+  const rawStart = Number(c?.startMs || 0);
+  const rawEnd = Math.max(rawStart + 450, Number(c?.endMs || (rawStart + 1500)));
+  const lead = Number.isFinite(Number(leadMs)) ? Number(leadMs) : 0;
+  const tail = Math.max(0, Number.isFinite(Number(tailMs)) ? Number(tailMs) : 0);
+
+  let startMs = rawStart;
+  let endMs = rawEnd + tail;
+  if (lead < 0) {
+    // Stretch start earlier into silence without changing endMs (tail extends endMs independently).
+    startMs = Math.max(0, rawStart + lead);
+  } else if (lead > 0) {
+    // Positive delay shifts start and end forward to avoid truncating reading duration.
+    startMs = rawStart + lead;
+    endMs = rawEnd + lead + tail;
+  }
+
+  if (overlapMode !== 'carousel' && i > 0) {
+    // Sequential (single-speaker) mode: do not start next cue before previous cue finishes.
+    const prevRawEnd = Math.max(Number(cues[i - 1]?.startMs || 0) + 450, Number(cues[i - 1]?.endMs || 0));
+    const prevEffectiveEnd = lead > 0 ? prevRawEnd + lead + tail : prevRawEnd + tail;
+    if (startMs < prevEffectiveEnd) {
+      startMs = prevEffectiveEnd;
+      if (endMs < startMs + 250) endMs = startMs + 250;
+    }
+  }
+
+  return { startMs, endMs };
+}
+
+export function findActiveCuesWithTiming(cues = [], nowMs = 0, { leadMs = 0, tailMs = 0, overlapMode = 'queue' } = {}) {
+  if (!Array.isArray(cues) || !cues.length) {
+    return { activeCues: [], primary: null, inGap: true, prevIndex: -1, nextIndex: -1 };
+  }
+  const t = Math.max(0, Number(nowMs) || 0);
+  const activeCues = [];
+  let prevIndex = -1;
+  let nextIndex = -1;
+
+  for (let i = 0; i < cues.length; i++) {
+    const win = computeEffectiveCueWindow(cues, i, { leadMs, tailMs, overlapMode });
+    if (t >= win.startMs && t <= win.endMs) {
+      activeCues.push({ cue: cues[i], index: i, startMs: win.startMs, endMs: win.endMs });
+    } else if (t > win.endMs) {
+      prevIndex = i;
+    } else if (nextIndex === -1 && t < win.startMs) {
+      nextIndex = i;
+    }
+  }
+
+  if (!activeCues.length) {
+    return { activeCues: [], primary: null, inGap: true, prevIndex, nextIndex };
+  }
+  // In queue mode pick the latest active cue if any overlap remains; in carousel mode keep all active cues.
+  const primary = activeCues[activeCues.length - 1];
+  return {
+    activeCues: overlapMode === 'carousel' ? activeCues : [primary],
+    primary,
+    inGap: false,
+    prevIndex,
+    nextIndex,
+  };
+}
+
 export function findActiveCue(cues = [], timeMs = 0) {
   if (!Array.isArray(cues) || !cues.length) return null;
   const t = Math.max(0, Number(timeMs) || 0);
@@ -378,6 +468,179 @@ export function findActiveCue(cues = [], timeMs = 0) {
     if (t >= (c.startMs || 0) && t <= (c.endMs || 0)) return c;
   }
   return null;
+}
+
+export function isRtlLanguage(lang = '') {
+  const code = String(lang || '').trim().toLowerCase().split(/[-_]/)[0];
+  return code === 'ar' || code === 'he' || code === 'iw' || code === 'fa' || code === 'ur' || code === 'yi';
+}
+
+/**
+ * Progressive word/syllable-span reveal (`typespan` mode):
+ * Returns the full sequence of tokens with per-token state (`spoken`, `current`, `pending`)
+ * so the renderer keeps full layout width fixed from frame 0 (zero horizontal jumping).
+ * Uses real `cue.words` timestamps when available and requested, or proportional syllable cadence.
+ */
+export function computeTypeSpanTokens(text = '', entry = null, nowMs = 0, { useWordTimings = false } = {}) {
+  const full = String(text || '');
+  if (!full.trim()) return { tokens: [], spokenCount: 0, currentIndex: -1, done: true, mode: 'empty' };
+  const startMs = Number(entry?.startMs ?? entry?.cue?.startMs ?? 0);
+  const endMs = Math.max(startMs + 250, Number(entry?.endMs ?? entry?.cue?.endMs ?? (startMs + 1500)));
+  const t = Number(nowMs) || 0;
+  const rawTokens = full.match(/\S+/g) || [];
+  if (!rawTokens.length) return { tokens: [], spokenCount: 0, currentIndex: -1, done: true, mode: 'empty' };
+
+  const timedWords = useWordTimings && Array.isArray(entry?.cue?.words) && entry.cue.words.length
+    ? entry.cue.words
+    : null;
+  if (timedWords && timedWords.length) {
+    // Only trust timedWords if the cue text roughly matches; otherwise fall back to proportional cadence.
+    const ratio = timedWords.length / Math.max(1, rawTokens.length);
+    if (ratio >= 0.5 && ratio <= 2.0) {
+      let activeWords = 0;
+      for (let i = 0; i < timedWords.length; i++) {
+        if (t >= Number(timedWords[i]?.startMs ?? startMs)) activeWords += 1;
+        else break;
+      }
+      const mappedCount = activeWords >= timedWords.length
+        ? rawTokens.length
+        : Math.min(rawTokens.length, Math.max(0, Math.round((activeWords / timedWords.length) * rawTokens.length)));
+      const currentIndex = mappedCount > 0 && mappedCount <= rawTokens.length ? mappedCount - 1 : -1;
+      const done = mappedCount >= rawTokens.length && t >= Number(timedWords[timedWords.length - 1]?.endMs ?? startMs);
+      return {
+        tokens: rawTokens.map((tok, i) => ({
+          text: tok,
+          state: i < currentIndex ? 'spoken' : (i === currentIndex ? (done ? 'spoken' : 'current') : 'pending'),
+        })),
+        spokenCount: mappedCount,
+        currentIndex: done ? -1 : currentIndex,
+        done,
+        mode: 'word-timings',
+      };
+    }
+  }
+
+  if (t <= startMs) {
+    return {
+      tokens: rawTokens.map((tok) => ({ text: tok, state: 'pending' })),
+      spokenCount: 0,
+      currentIndex: -1,
+      done: false,
+      mode: 'waiting',
+    };
+  }
+
+  // Approximate syllable/pronunciation weight per word token so longer words & punctuation hold naturally.
+  const weights = new Float32Array(rawTokens.length);
+  let totalW = 0;
+  for (let i = 0; i < rawTokens.length; i++) {
+    const tok = rawTokens[i];
+    const vowelGroups = (tok.match(/[aeiouáéíóúüàèìòùy]+/gi) || []).length;
+    let w = Math.max(1, vowelGroups) * 1.15 + Math.min(2.5, tok.length * 0.14);
+    if (/[.?!…]$/.test(tok)) w += 2.2;
+    else if (/[,;:]$/.test(tok)) w += 1.1;
+    weights[i] = w;
+    totalW += w;
+  }
+
+  const typingSpan = Math.max(220, (endMs - startMs) * 0.9);
+  const progress = Math.max(0, Math.min(1, (t - startMs) / typingSpan));
+  if (progress >= 1) {
+    return {
+      tokens: rawTokens.map((tok) => ({ text: tok, state: 'spoken' })),
+      spokenCount: rawTokens.length,
+      currentIndex: -1,
+      done: true,
+      mode: 'cadence',
+    };
+  }
+
+  const targetW = progress * totalW;
+  let acc = 0;
+  let spokenCount = 0;
+  for (let i = 0; i < rawTokens.length; i++) {
+    acc += weights[i];
+    spokenCount = i + 1;
+    if (acc >= targetW) break;
+  }
+  const currentIndex = Math.max(0, spokenCount - 1);
+  return {
+    tokens: rawTokens.map((tok, i) => ({
+      text: tok,
+      state: i < currentIndex ? 'spoken' : (i === currentIndex ? 'current' : 'pending'),
+    })),
+    spokenCount,
+    currentIndex,
+    done: false,
+    mode: 'cadence',
+  };
+}
+
+/**
+ * Mechanical typewriter reveal synced to pronunciation/punctuation cadence,
+ * or directly to real per-word timestamps (`cue.words`) when the ASR model provides them.
+ */
+export function computeTypewriterVisibleText(text = '', entry = null, nowMs = 0, { useWordTimings = false } = {}) {
+  const full = String(text || '');
+  if (!full) return { text: '', done: true, mode: 'empty' };
+  const startMs = Number(entry?.startMs ?? entry?.cue?.startMs ?? 0);
+  const endMs = Math.max(startMs + 250, Number(entry?.endMs ?? entry?.cue?.endMs ?? (startMs + 1500)));
+  const t = Number(nowMs) || 0;
+  if (t <= startMs) return { text: '', done: false, mode: 'waiting' };
+
+  const words = useWordTimings && Array.isArray(entry?.cue?.words) && entry.cue.words.length
+    ? entry.cue.words
+    : null;
+  if (words) {
+    let out = '';
+    let shownWords = 0;
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const wStart = Number(w?.startMs ?? startMs);
+      if (t < wStart) break;
+      const tok = String(w?.text || '').trim();
+      if (!tok) continue;
+      if (!out) out = tok;
+      else if (w?.join || /^[,.;:!?%)\]}]$/.test(tok)) out += tok;
+      else out += ` ${tok}`;
+      shownWords += 1;
+    }
+    if (shownWords >= words.length) return { text: full, done: true, mode: 'word-timings' };
+    return { text: out, done: false, mode: 'word-timings' };
+  }
+
+  // Weighted mechanical cadence: punctuation inserts realistic keystroke pauses,
+  // vowels/consonants type briskly, finishing at ~88% of effective window for reading comfort.
+  const weights = new Float32Array(full.length);
+  let totalW = 0;
+  for (let i = 0; i < full.length; i++) {
+    const ch = full[i];
+    let w = 1.0;
+    if (ch === '\n') w = 4.2;
+    else if (/[.?!…]/.test(ch)) w = 5.0;
+    else if (/[,;:]/.test(ch)) w = 2.8;
+    else if (/\s/.test(ch)) w = 0.55;
+    else if (/[aeiouáéíóúü]/i.test(ch)) w = 0.9;
+    else if (/[A-ZÁÉÍÓÚÑ]/.test(ch)) w = 1.25;
+    // Slight deterministic mechanical micro-jitter per character index (no frame flicker).
+    w *= 0.88 + ((i * 37) % 7) * 0.04;
+    weights[i] = w;
+    totalW += w;
+  }
+
+  const typingSpan = Math.max(220, (endMs - startMs) * 0.88);
+  const progress = Math.max(0, Math.min(1, (t - startMs) / typingSpan));
+  if (progress >= 1) return { text: full, done: true, mode: 'cadence' };
+
+  const targetW = progress * totalW;
+  let acc = 0;
+  let count = 0;
+  for (let i = 0; i < full.length; i++) {
+    acc += weights[i];
+    count = i + 1;
+    if (acc >= targetW) break;
+  }
+  return { text: full.slice(0, count), done: count >= full.length, mode: 'cadence' };
 }
 
 /**
@@ -435,7 +698,105 @@ export function computeSpeechWindows(pcm, {
   return [...windows.slice(pivotIdx), ...windows.slice(0, pivotIdx)];
 }
 
-async function decodeBlobTo16kMono(audioBlob) {
+export const AUDIO_PREP_PRESETS = [
+  { id: 'raw16k', label: 'Raw 16 kHz (no filtering)', filtering: false, normalize: false },
+  { id: 'norm16k', label: 'Normalize (safe for TinyASR peaks)', filtering: false, normalize: true },
+  { id: 'bandpass16k', label: 'Voice bandpass 100–7000 Hz + Normalize (PSX FMV)', filtering: true, normalize: true },
+];
+
+export const CONTEXT_ANALYZERS = [
+  { id: 'none', label: 'Off (0 MB · default)', approxSize: '0 MB', events: false, diarization: false },
+  { id: 'yamnet', label: 'Sound events — YAMNet', approxSize: '~15 MB', events: true, diarization: false },
+  { id: 'diarize', label: 'Speakers — Pyannote + WeSpeaker', approxSize: '~31 MB', events: false, diarization: true },
+  { id: 'both', label: 'Sound events + Speakers', approxSize: '~46 MB', events: true, diarization: true },
+];
+
+/**
+ * Attach non-LLM context analysis (YAMNet AudioSet events + anonymous speaker turns)
+ * onto subtitle cues without overwriting pre-existing manual/PLOTSuite speaker metadata.
+ */
+export function alignContextToCues(cues = [], { events = [], turns = [] } = {}) {
+  if (!Array.isArray(cues) || !cues.length) return cues;
+  const evList = Array.isArray(events) ? events : [];
+  const turnList = Array.isArray(turns) ? turns : [];
+  for (const cue of cues) {
+    if (!cue || typeof cue !== 'object') continue;
+    const cStart = Number(cue.startMs || 0) / 1000;
+    const cEnd = Math.max(cStart + 0.25, Number(cue.endMs || 0) / 1000);
+
+    if (!cue.speaker && turnList.length) {
+      const overlapBySpeaker = new Map();
+      for (const turn of turnList) {
+        const ov = Math.min(cEnd, Number(turn.endSec || 0)) - Math.max(cStart, Number(turn.startSec || 0));
+        if (ov > 0.05 && turn.speaker) {
+          overlapBySpeaker.set(turn.speaker, (overlapBySpeaker.get(turn.speaker) || 0) + ov);
+        }
+      }
+      let bestSpk = '';
+      let bestOv = 0;
+      for (const [spk, ov] of overlapBySpeaker.entries()) {
+        if (ov > bestOv) {
+          bestOv = ov;
+          bestSpk = spk;
+        }
+      }
+      if (bestSpk) cue.speaker = bestSpk;
+    }
+
+    if (evList.length) {
+      const scoreByLabel = new Map();
+      for (const ev of evList) {
+        const ov = Math.min(cEnd, Number(ev.endSec || 0)) - Math.max(cStart, Number(ev.startSec || 0));
+        if (ov > 0 && ev.label) {
+          const prev = scoreByLabel.get(ev.label) || 0;
+          if (Number(ev.score || 0) > prev) scoreByLabel.set(ev.label, Number(ev.score || 0));
+        }
+      }
+      const topLabels = [...scoreByLabel.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 2)
+        .map(([lbl]) => String(lbl).replace(/,/g, '').trim());
+      if (topLabels.length) {
+        const existing = Array.isArray(cue.tags) ? cue.tags : [];
+        const merged = [...existing];
+        for (const lbl of topLabels) {
+          if (lbl && !merged.includes(lbl)) merged.push(lbl);
+        }
+        cue.tags = merged;
+      }
+    }
+  }
+  return cues;
+}
+
+/**
+ * Pure soft peak/RMS normalizer for mono Float32 PCM (0 KB deps, Node & browser safe).
+ * Prevents loud PSX SFX peaks (~0.98) from choking Silero VAD / TinyASR without clipping voice.
+ */
+export function normalizePcmSoft(pcm, { targetRms = 0.16, maxPeak = 0.72, maxGain = 3.5 } = {}) {
+  if (!pcm?.length) return pcm;
+  let sumSq = 0;
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const v = Math.abs(pcm[i] || 0);
+    if (v > peak) peak = v;
+    sumSq += v * v;
+  }
+  const rms = Math.sqrt(sumSq / pcm.length);
+  if (!(rms > 1e-5) || !(peak > 1e-5)) return pcm;
+  const gainRms = targetRms / rms;
+  const gainPeak = maxPeak / peak;
+  const gain = Math.min(maxGain, Math.min(gainRms, gainPeak));
+  if (Math.abs(gain - 1) < 0.05) return pcm;
+  const out = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) {
+    const s = pcm[i] * gain;
+    out[i] = s > 0.99 ? 0.99 : (s < -0.99 ? -0.99 : s);
+  }
+  return out;
+}
+
+async function decodeBlobTo16kMono(audioBlob, { audioPreset = 'raw16k' } = {}) {
   const arr = await audioBlob.arrayBuffer();
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const tempCtx = new AudioCtx();
@@ -447,17 +808,34 @@ async function decodeBlobTo16kMono(audioBlob) {
   }
   const targetRate = 16000;
   const targetLen = Math.max(1, Math.ceil(decoded.duration * targetRate));
+  const useBandpass = audioPreset === 'bandpass16k';
+  const useNormalize = audioPreset === 'norm16k' || audioPreset === 'bandpass16k';
   const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-  if (OfflineCtx && decoded.sampleRate !== targetRate) {
+  let pcm;
+  if (OfflineCtx && (decoded.sampleRate !== targetRate || useBandpass)) {
     const off = new OfflineCtx(1, targetLen, targetRate);
     const src = off.createBufferSource();
     src.buffer = decoded;
-    src.connect(off.destination);
+    if (useBandpass && typeof off.createBiquadFilter === 'function') {
+      const hp = off.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 100;
+      const lp = off.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 7000;
+      src.connect(hp);
+      hp.connect(lp);
+      lp.connect(off.destination);
+    } else {
+      src.connect(off.destination);
+    }
     src.start(0);
     const rendered = await off.startRendering();
-    return rendered.getChannelData(0);
+    pcm = rendered.getChannelData(0);
+  } else {
+    pcm = decoded.getChannelData(0);
   }
-  return decoded.getChannelData(0);
+  return useNormalize ? normalizePcmSoft(pcm) : pcm;
 }
 
 async function loadTransformers(onStatus) {
@@ -590,6 +968,16 @@ export function mergeOverlappingCues(cues = []) {
   return merged;
 }
 
+export async function warmNativeTranslator(sourceLang = 'en', targetLang = 'es', onStatus = null) {
+  const det = detectNativeTranslatorApi();
+  if (!det.available) return null;
+  try {
+    return await getNativeTranslator(sourceLang, targetLang, onStatus);
+  } catch {
+    return null;
+  }
+}
+
 async function getNativeTranslator(sourceLang, targetLang, onStatus) {
   const src = normalizeLangCode(sourceLang);
   const tgt = normalizeLangCode(targetLang);
@@ -619,6 +1007,12 @@ async function getNativeTranslator(sourceLang, targetLang, onStatus) {
           }
         });
       },
+    }).catch((err) => {
+      const msg = String(err?.message || err || '');
+      if (/unable to create translator/i.test(msg)) {
+        throw new Error(`Chrome Native Translator (${src}→${tgt}) is not ready — open chrome://on-device-translation-internals or use Opus ES.`);
+      }
+      throw err;
     });
   })().catch((err) => {
     nativeTranslatorCache.delete(key);
@@ -654,7 +1048,14 @@ async function getBergamotTranslator(onStatus) {
 
       class CorsSafeBergamotBacking extends TranslatorBacking {
         async loadModelRegistery() {
-          const response = await fetch(this.registryUrl, { credentials: 'omit' });
+          let response;
+          try {
+            response = await fetch(this.registryUrl, { credentials: 'omit' });
+          } catch {
+            throw new Error(
+              'Bergamot registry blocked by CORS (storage.googleapis.com/bergamot-models-sandbox sends no Access-Control-Allow-Origin). Use Native (Chrome/Edge) or Opus ES (cached locally).'
+            );
+          }
           if (!response.ok) throw new Error(`Bergamot registry failed (${response.status})`);
           const registry = await response.json();
           return Array.from(Object.entries(registry), ([key, files]) => {
@@ -764,6 +1165,7 @@ async function translateStrings({
   engineId = 'bergamot',
   sourceLang = 'en',
   targetLang = 'es',
+  batchIndex = 0,
   onStatus = null,
   signal = null,
 }) {
@@ -783,7 +1185,8 @@ async function translateStrings({
 
   if (engineId === 'bergamot') {
     const tr = await getBergamotTranslator(onStatus);
-    onStatus?.(`Translating ${texts.length} line(s) (Bergamot)…`);
+    const batchTag = batchIndex > 0 ? ` batch ${batchIndex}` : '';
+    onStatus?.(`Translate · Bergamot${batchTag} (${texts.length} lines)…`);
     const results = await withTimeout(
       Promise.all(texts.map(async (txt) => {
         const res = await tr.translate({ from: src, to: tgt, text: String(txt || ''), html: false });
@@ -804,7 +1207,7 @@ async function translateStrings({
   if (engineId === 'opus-mt-en-es' || engineId === 'opus-mt-en-romance' || engineId === 'nllb-200-600m') {
     if (typeof Worker !== 'undefined') {
       const res = await callSubtitleWorker(
-        { type: 'translate-batch', texts, modelId: engineId, sourceLang: src, targetLang: tgt },
+        { type: 'translate-batch', texts, modelId: engineId, sourceLang: src, targetLang: tgt, batchIndex },
         { onStatus, signal }
       );
       return Array.isArray(res?.translations) ? res.translations : texts;
@@ -833,6 +1236,7 @@ export async function translateCues(cues, {
   engineId = 'bergamot',
   sourceLang = 'en',
   targetLang = 'es',
+  batchIndex = 0,
   glossary = null,
   onStatus = null,
   signal = null,
@@ -847,6 +1251,7 @@ export async function translateCues(cues, {
     engineId,
     sourceLang: src,
     targetLang: tgt,
+    batchIndex,
     onStatus,
     signal,
   });
@@ -873,22 +1278,60 @@ export async function translateCues(cues, {
  * Decodes audio once, processes 8-second speech windows prioritized around the active
  * playhead inside `subtitleWorker.js`, and yields translated cues incrementally after every window.
  */
+export const MODEL_CACHE_NAMES = {
+  tinyAsr: 'rdk-pg-tinyasr-v1',
+  models: 'rdk-pg-models-v1',
+  transformers: 'transformers-cache',
+};
+
+export function isModelCacheName(name) {
+  const k = String(name || '');
+  return k === MODEL_CACHE_NAMES.transformers
+    || k.startsWith('rdk-pg-tinyasr-')
+    || k.startsWith('rdk-pg-models-');
+}
+
+function computePcmStats(pcm, sampleRate = 16000) {
+  if (!pcm?.length) return { rms: 0, peak: 0, durationSec: 0 };
+  const step = Math.max(1, Math.floor(pcm.length / 24000));
+  let sumSq = 0;
+  let peak = 0;
+  let count = 0;
+  for (let i = 0; i < pcm.length; i += step) {
+    const v = Math.abs(pcm[i] || 0);
+    if (v > peak) peak = v;
+    sumSq += v * v;
+    count += 1;
+  }
+  return {
+    rms: count ? Math.sqrt(sumSq / count) : 0,
+    peak,
+    durationSec: pcm.length / sampleRate,
+  };
+}
+
 export async function streamTranscribeAndTranslateAudioBlob(audioBlob, {
   asrModelId = 'tinyasr',
   engineId = 'bergamot',
   getEngineId = null,
   sourceLang = 'en',
   targetLang = 'es',
+  audioPreset = 'raw16k',
+  contextMode = 'none',
+  skipTranslation = false,
   prioritySec = 0,
   glossary = null,
   signal = null,
   onStatus = null,
   onCuesUpdate = null,
+  onSummary = null,
 } = {}) {
   if (!audioBlob) throw new Error('No audio track available for transcription.');
   if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
-  onStatus?.('Decoding audio (16 kHz)…');
-  const pcm = await decodeBlobTo16kMono(audioBlob);
+  const shouldTranslate = !skipTranslation && normalizeLangCode(sourceLang) !== normalizeLangCode(targetLang);
+  onStatus?.(audioPreset && audioPreset !== 'raw16k' ? `Decoding audio (16 kHz · ${audioPreset})…` : 'Decoding audio (16 kHz)…');
+  const pcm = await decodeBlobTo16kMono(audioBlob, { audioPreset });
+  const audioStats = computePcmStats(pcm, 16000);
   if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
 
   // TinyASR has native streaming VAD & 5s incremental commits; run prioritized tail then head so seek works cleanly.
@@ -903,41 +1346,115 @@ export async function streamTranscribeAndTranslateAudioBlob(audioBlob, {
 
     let accumulated = [];
     let pendingTranslateChain = Promise.resolve();
+    let chunkTranslateErrors = 0;
+    let lastTranslationError = '';
+    let batchCounter = 0;
     for (let sIdx = 0; sIdx < segments.length; sIdx++) {
       if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
       const seg = segments[sIdx];
       const slice = pcm.slice(seg.startSample, seg.endSample);
       await callSubtitleWorker(
-        { type: 'transcribe-window', pcm: slice, startSec: seg.startSec, asrModelId: 'tinyasr', sourceLang },
+        {
+          type: 'transcribe-window',
+          pcm: slice,
+          startSec: seg.startSec,
+          asrModelId: 'tinyasr',
+          sourceLang,
+          segmentIndex: sIdx,
+          segmentCount: segments.length,
+        },
         {
           onStatus,
           signal,
           onChunkCues: (data) => {
             const rawCues = Array.isArray(data?.cues) ? data.cues : [];
             if (!rawCues.length) return;
+            const currentBatch = ++batchCounter;
             pendingTranslateChain = pendingTranslateChain.then(async () => {
               if (signal?.aborted) return;
-              const currentEngine = typeof getEngineId === 'function' ? (getEngineId() || engineId) : engineId;
-              await translateCues(rawCues, {
-                engineId: currentEngine,
-                sourceLang,
-                targetLang,
-                glossary,
-                onStatus,
-                signal,
-              });
+              const currentEngine = shouldTranslate
+                ? (typeof getEngineId === 'function' ? (getEngineId() || engineId) : engineId)
+                : 'none';
+              if (shouldTranslate) {
+                try {
+                  await translateCues(rawCues, {
+                    engineId: currentEngine,
+                    sourceLang,
+                    targetLang,
+                    batchIndex: currentBatch,
+                    glossary,
+                    onStatus,
+                    signal,
+                  });
+                } catch (err) {
+                  if (err?.name === 'AbortError') throw err;
+                  chunkTranslateErrors += 1;
+                  lastTranslationError = err?.message || String(err || 'failed');
+                  onStatus?.(`Translate error (showing original): ${lastTranslationError}`);
+                }
+              }
               accumulated = mergeOverlappingCues([...accumulated, ...rawCues]);
               onCuesUpdate?.(accumulated, {
                 completedWindows: sIdx + 1,
                 totalWindows: segments.length,
                 engineId: currentEngine,
+                translationSkipped: !shouldTranslate,
+                translationErrors: chunkTranslateErrors,
+                lastTranslationError,
               });
+            }).catch((err) => {
+              if (err?.name !== 'AbortError') {
+                chunkTranslateErrors += 1;
+                lastTranslationError = err?.message || String(err || 'failed');
+                onStatus?.(`Subtitle chunk error: ${lastTranslationError}`);
+              }
             });
           },
         }
       );
       await pendingTranslateChain;
     }
+    let contextEvents = 0;
+    let speakerCount = 0;
+    let contextError = '';
+    const ctxSpec = CONTEXT_ANALYZERS.find((x) => x.id === contextMode);
+    if (ctxSpec && (ctxSpec.events || ctxSpec.diarization) && accumulated.length && !signal?.aborted) {
+      try {
+        onStatus?.(`Analyzing context (${ctxSpec.id})…`);
+        const ctxRes = await callSubtitleWorker(
+          { type: 'analyze-context', pcm, runEvents: ctxSpec.events, runDiarization: ctxSpec.diarization },
+          { onStatus, signal }
+        );
+        alignContextToCues(accumulated, ctxRes || {});
+        contextEvents = Array.isArray(ctxRes?.events) ? ctxRes.events.length : 0;
+        speakerCount = Number(ctxRes?.speakerCount || 0);
+        onCuesUpdate?.(accumulated, {
+          completedWindows: segments.length,
+          totalWindows: segments.length,
+          engineId,
+          contextEvents,
+          speakerCount,
+          translationSkipped: !shouldTranslate,
+          translationErrors: chunkTranslateErrors,
+          lastTranslationError,
+        });
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        contextError = err?.message || String(err || 'context failed');
+        onStatus?.(`Context warning: ${contextError}`);
+      }
+    }
+    onSummary?.({
+      ...audioStats,
+      cueCount: accumulated.length,
+      translationErrors: chunkTranslateErrors,
+      lastTranslationError,
+      translationSkipped: !shouldTranslate,
+      contextMode,
+      contextEvents,
+      speakerCount,
+      contextError,
+    });
     return accumulated;
   }
 
@@ -948,6 +1465,8 @@ export async function streamTranscribeAndTranslateAudioBlob(audioBlob, {
   });
 
   let accumulated = [];
+  let chunkTranslateErrors = 0;
+  let lastTranslationError = '';
   for (let i = 0; i < windows.length; i++) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     const w = windows[i];
@@ -960,22 +1479,78 @@ export async function streamTranscribeAndTranslateAudioBlob(audioBlob, {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     const rawCues = Array.isArray(res?.cues) ? res.cues : [];
     if (rawCues.length) {
-      const currentEngine = typeof getEngineId === 'function' ? (getEngineId() || engineId) : engineId;
-      await translateCues(rawCues, {
-        engineId: currentEngine,
-        sourceLang,
-        targetLang,
-        glossary,
-        onStatus,
-        signal,
-      });
+      const currentEngine = shouldTranslate
+        ? (typeof getEngineId === 'function' ? (getEngineId() || engineId) : engineId)
+        : 'none';
+      if (shouldTranslate) {
+        try {
+          await translateCues(rawCues, {
+            engineId: currentEngine,
+            sourceLang,
+            targetLang,
+            batchIndex: i + 1,
+            glossary,
+            onStatus,
+            signal,
+          });
+        } catch (err) {
+          if (err?.name === 'AbortError') throw err;
+          chunkTranslateErrors += 1;
+          lastTranslationError = err?.message || String(err || 'failed');
+          onStatus?.(`Translate error (showing original): ${lastTranslationError}`);
+        }
+      }
       accumulated = mergeOverlappingCues([...accumulated, ...rawCues]);
       onCuesUpdate?.(accumulated, {
         completedWindows: i + 1,
         totalWindows: windows.length,
         engineId: currentEngine,
+        translationSkipped: !shouldTranslate,
+        translationErrors: chunkTranslateErrors,
+        lastTranslationError,
       });
     }
   }
+  let contextEvents = 0;
+  let speakerCount = 0;
+  let contextError = '';
+  const ctxSpec = CONTEXT_ANALYZERS.find((x) => x.id === contextMode);
+  if (ctxSpec && (ctxSpec.events || ctxSpec.diarization) && accumulated.length && !signal?.aborted) {
+    try {
+      onStatus?.(`Analyzing context (${ctxSpec.id})…`);
+      const ctxRes = await callSubtitleWorker(
+        { type: 'analyze-context', pcm, runEvents: ctxSpec.events, runDiarization: ctxSpec.diarization },
+        { onStatus, signal }
+      );
+      alignContextToCues(accumulated, ctxRes || {});
+      contextEvents = Array.isArray(ctxRes?.events) ? ctxRes.events.length : 0;
+      speakerCount = Number(ctxRes?.speakerCount || 0);
+      onCuesUpdate?.(accumulated, {
+        completedWindows: windows.length,
+        totalWindows: windows.length,
+        engineId,
+        contextEvents,
+        speakerCount,
+        translationSkipped: !shouldTranslate,
+        translationErrors: chunkTranslateErrors,
+        lastTranslationError,
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      contextError = err?.message || String(err || 'context failed');
+      onStatus?.(`Context warning: ${contextError}`);
+    }
+  }
+  onSummary?.({
+    ...audioStats,
+    cueCount: accumulated.length,
+    translationErrors: chunkTranslateErrors,
+    lastTranslationError,
+    translationSkipped: !shouldTranslate,
+    contextMode,
+    contextEvents,
+    speakerCount,
+    contextError,
+  });
   return accumulated;
 }

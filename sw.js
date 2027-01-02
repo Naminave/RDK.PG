@@ -5,9 +5,22 @@
  *   and large binary disc files (.bin/.iso/.img).
  * - Supports message commands: RDK_SKIP_WAITING, RDK_PRECACHE_SHELL, RDK_PURGE_CACHES.
  */
-const CACHE_VERSION = 'rdk-pg-v100';
+const CACHE_VERSION = 'rdk-pg-ca6d22aa';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
+const PACKAGES_CACHE = 'rdk-pg-packages-v1';
+const MODEL_CACHE = 'rdk-pg-models-v1';
+
+const PERSISTENT_MODEL_CACHE_PREFIXES = ['rdk-pg-tinyasr-', 'rdk-pg-models-'];
+const PERSISTENT_MODEL_CACHES = new Set(['transformers-cache']);
+
+function isPersistentModelCache(key) {
+  return PERSISTENT_MODEL_CACHES.has(key) || PERSISTENT_MODEL_CACHE_PREFIXES.some((p) => key.startsWith(p));
+}
+
+function isPersistentAcrossShellBumps(key) {
+  return key === PACKAGES_CACHE || isPersistentModelCache(key);
+}
 
 const SHELL_ASSETS = [
   './',
@@ -44,6 +57,7 @@ const SHELL_ASSETS = [
   './core/scrollableTabs.js',
   './core/actionTimeline.js',
   './core/audioPlayback.js',
+  './core/benchMonitor.js',
   './core/experimentalMount.js',
   './core/material_animation.js',
   './core/texture_uv_overlay.js',
@@ -85,7 +99,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => k !== SHELL_CACHE && k !== RUNTIME_CACHE)
+          .filter((k) => k !== SHELL_CACHE && k !== RUNTIME_CACHE && !isPersistentModelCache(k) && k !== PACKAGES_CACHE)
           .map((k) => caches.delete(k))
       )
     ).then(() => self.clients.claim())
@@ -117,11 +131,15 @@ self.addEventListener('message', (event) => {
   }
 
   if (data.type === 'RDK_PURGE_CACHES') {
+    const includeModels = Boolean(data.includeModels);
     event.waitUntil(
       caches.keys().then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k.startsWith('rdk-pg-') || k.startsWith('rdk-shell-') || k.startsWith('rdk-games-'))
+            .filter((k) => {
+              if (!includeModels && isPersistentModelCache(k)) return false;
+              return k.startsWith('rdk-pg-') || k.startsWith('rdk-shell-') || k.startsWith('rdk-games-') || (includeModels && isPersistentModelCache(k));
+            })
             .map((k) => caches.delete(k))
         )
       ).finally(() => replyPort?.postMessage({ ok: true }))
@@ -143,6 +161,23 @@ function isRangeOrLargeBinary(req, url) {
   return /\.(?:bin|iso|img|cue|ccd|mdf|mds|chd|pbp|zip|7z|rar)$/i.test(url.pathname);
 }
 
+function isModelAssetUrl(url) {
+  // Only cache CDN runtime libraries & Bergamot assets here.
+  // HuggingFace/ONNX weights are owned by `transformers-cache` and TinyASR binaries by `rdk-pg-tinyasr-v1`
+  // to avoid 2x disk duplication and `res.clone()` stalls on 50–300 MB model files.
+  if (url.hostname === 'storage.googleapis.com' && url.pathname.startsWith('/bergamot-models-sandbox/')) {
+    return true;
+  }
+  if (url.hostname === 'cdn.jsdelivr.net' && (
+    url.pathname.includes('/@browsermt/bergamot-translator@') ||
+    url.pathname.includes('/@huggingface/transformers@') ||
+    url.pathname.includes('/onnxruntime-web@')
+  )) {
+    return true;
+  }
+  return false;
+}
+
 function isImmutableCdn(url) {
   if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
     return true;
@@ -156,13 +191,21 @@ function isImmutableCdn(url) {
   return false;
 }
 
+function isPackageAssetUrl(url) {
+  const path = url.pathname || '';
+  if (path.includes('/RDK.PG.Modules/') || path.includes('/RDK.PG.Configs/')) {
+    return url.origin === self.location.origin || url.hostname === 'naminave.github.io';
+  }
+  return false;
+}
+
 function isCatalogJson(url) {
   return /(?:presets|configs-index|rdk-playground-manifest|rdk-pg-modules|config)\.json$/i.test(url.pathname);
 }
 
 async function cacheFirst(req, cacheName) {
   const cache = await caches.open(cacheName);
-  const hit = await cache.match(req);
+  const hit = await cache.match(req, { ignoreVary: true });
   if (hit) return hit;
   const res = await fetch(req);
   if (res && (res.ok || res.type === 'opaque')) {
@@ -183,8 +226,16 @@ async function networkFirst(req, cacheName) {
     }
     return res;
   } catch {
-    const hit = await cache.match(req);
+    const hit = await cache.match(req, { ignoreVary: true });
     if (hit) return hit;
+    try {
+      const cleanUrl = new URL(req.url);
+      if (cleanUrl.search) {
+        cleanUrl.search = '';
+        const cleanHit = await cache.match(cleanUrl.href, { ignoreVary: true });
+        if (cleanHit) return cleanHit;
+      }
+    } catch { /* ignore */ }
     throw new Error('Offline and not cached');
   }
 }
@@ -203,6 +254,16 @@ self.addEventListener('fetch', (event) => {
   if (hasBypassParam(url)) return;
   if (isRangeOrLargeBinary(req, url)) return;
   if (url.pathname.includes('/core/workers/')) return;
+
+  if (isModelAssetUrl(url)) {
+    event.respondWith(cacheFirst(req, MODEL_CACHE));
+    return;
+  }
+
+  if (isPackageAssetUrl(url)) {
+    event.respondWith(networkFirst(req, PACKAGES_CACHE));
+    return;
+  }
 
   if (isImmutableCdn(url)) {
     event.respondWith(cacheFirst(req, RUNTIME_CACHE));
