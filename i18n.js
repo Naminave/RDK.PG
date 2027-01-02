@@ -2,6 +2,8 @@ const STORAGE_KEY = 'rdk.pg.language';
 const CATALOG_CACHE_PREFIX = `${STORAGE_KEY}.catalog.`;
 const SUPPORTED_LANGUAGES = ['en', 'es', 'pt-BR'];
 let translations = {};
+let preloadedLanguage = null;
+let preloadedRawCatalog = '';
 
 export function getPreferredLanguage() {
   const saved = localStorage.getItem(STORAGE_KEY);
@@ -9,6 +11,11 @@ export function getPreferredLanguage() {
   const browserLanguage = (navigator.language || 'es').toLowerCase();
   if (browserLanguage.startsWith('pt')) return 'pt-BR';
   return browserLanguage.startsWith('en') ? 'en' : 'es';
+}
+
+export function hasPreloadedLocale(lang) {
+  const normalized = SUPPORTED_LANGUAGES.includes(lang) ? lang : 'es';
+  return preloadedLanguage === normalized && Object.keys(translations).length > 0;
 }
 
 export function t(key, fallback = key) {
@@ -49,35 +56,46 @@ function preloadCachedLanguage() {
       throw new Error(`Invalid cached locale catalog: ${language}`);
     }
     translations = catalog;
+    preloadedLanguage = language;
+    preloadedRawCatalog = JSON.stringify(catalog);
     localizeDocument(document);
     const picker = document.getElementById('lang-picker');
     if (picker) picker.value = language;
-    document.documentElement.classList.remove('rdk-i18n-pending');
   } catch (error) {
+    preloadedLanguage = null;
+    preloadedRawCatalog = '';
     console.warn('Could not preload the cached RDK.PG locale.', error);
   }
 }
 
 preloadCachedLanguage();
 
-export async function setLanguage(lang) {
+export async function setLanguage(lang, { silentIfUnchanged = false, cacheMode = 'no-store' } = {}) {
   const normalized = SUPPORTED_LANGUAGES.includes(lang) ? lang : 'es';
-  const res = await fetch(`./locales/${normalized}.json`, { cache: 'no-store' });
+  const res = await fetch(`./locales/${normalized}.json`, { cache: cacheMode });
   if (!res.ok) throw new Error(`Failed to load locale ${normalized} (${res.status})`);
   const catalog = await res.json();
   if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) {
     throw new Error(`Invalid locale catalog: ${normalized}`);
   }
+  const serialized = JSON.stringify(catalog);
+  const unchanged = silentIfUnchanged && preloadedLanguage === normalized && serialized === preloadedRawCatalog;
   translations = catalog;
-  localizeDocument(document);
-  const picker = document.getElementById('lang-picker');
-  if (picker) picker.value = normalized;
+  preloadedLanguage = normalized;
+  preloadedRawCatalog = serialized;
+  if (!unchanged) {
+    localizeDocument(document);
+    const picker = document.getElementById('lang-picker');
+    if (picker) picker.value = normalized;
+  }
   try {
-    localStorage.setItem(`${CATALOG_CACHE_PREFIX}${normalized}`, JSON.stringify(catalog));
+    localStorage.setItem(`${CATALOG_CACHE_PREFIX}${normalized}`, serialized);
   } catch (error) {
     console.warn(`Could not cache the ${normalized} locale.`, error);
   }
   localStorage.setItem(STORAGE_KEY, normalized);
-  document.dispatchEvent(new CustomEvent('rdk-language-changed', { detail: { language: normalized } }));
+  if (!unchanged) {
+    document.dispatchEvent(new CustomEvent('rdk-language-changed', { detail: { language: normalized } }));
+  }
   return normalized;
 }

@@ -141,7 +141,12 @@ export async function buildUnifiedAssetCatalog(session, cachedImages = null) {
   }
 
   // Modular V2/V3 container adapters (S3D, M3D, WEC, TIM/RAW, SGD, BS, STR, DEMO)
-  for (const name of (session.listS3D?.() || [])) {
+  for (const entry of (session.listS3D?.() || [])) {
+    const name = typeof entry === 'string' ? entry : (entry?.name || entry?.path || '');
+    if (!name) continue;
+    const rawFormat = typeof entry === 'object' && entry?.format
+      ? String(entry.format).replace(/^\./, '').toUpperCase()
+      : 'S3D';
     const referenced = typeof session.isS3DReferencedByWec === 'function'
       ? Boolean(session.isS3DReferencedByWec(name))
       : !Boolean(session.isS3DUnused?.(name));
@@ -149,11 +154,11 @@ export async function buildUnifiedAssetCatalog(session, cachedImages = null) {
     assets.push({
       id: `s3d:${name}`,
       kind: 'model3d',
-      format: 'S3D',
+      format: rawFormat,
       source: 'Resources',
       name,
       meta: unreferenced ? 'Not referenced in available .WEC files' : 'Referenced by .WEC',
-      badge: unreferenced ? 'NO WEC REF' : '.S3D',
+      badge: unreferenced ? 'NO WEC REF' : `.${rawFormat}`,
       warn: false,
       role: 'play',
       ref: name,

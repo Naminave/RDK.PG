@@ -79,23 +79,28 @@
         language = ['en', 'es', 'pt-BR'].includes(savedLanguage)
           ? savedLanguage
           : browserLanguage.startsWith('pt') ? 'pt-BR' : browserLanguage.startsWith('en') ? 'en' : 'es';
-        var theme = localStorage.getItem('rdk.pg.theme');
-        var palette = localStorage.getItem('rdk.pg.palette');
-        var layout = localStorage.getItem('rdk.pg.layout');
-        var layoutSurface = localStorage.getItem('rdk.pg.layoutSurface');
-        root.dataset.theme = theme === 'light' ? 'light' : 'dark';
+        var theme = localStorage.getItem('rdk.pg.theme'), rawTone = localStorage.getItem('rdk.pg.tone');
+        var tone = ['dark', 'dim', 'soft-light', 'light'].includes(rawTone) ? rawTone : (theme === 'light' ? 'light' : 'dark');
+        var palette = localStorage.getItem('rdk.pg.palette'), layout = localStorage.getItem('rdk.pg.layout');
+        var layoutSurface = localStorage.getItem('rdk.pg.layoutSurface'), hudOpacity = Number(localStorage.getItem('rdk.pg.hudOpacity'));
+        root.dataset.theme = (tone === 'light' || tone === 'soft-light') ? 'light' : 'dark';
+        root.dataset.tone = tone;
         root.dataset.palette = ['amber', 'emerald', 'azure', 'graphite', 'bronze', 'crimson', 'deep-blue', 'pastel-pink', 'incandescent'].includes(palette) ? palette : 'amber';
         root.dataset.layout = ['standard', 'adaptive', 'custom'].includes(layout) ? layout : 'standard';
         root.dataset.layoutSurface = ['floating', 'docked'].includes(layoutSurface) ? layoutSurface : 'floating';
+        if (Number.isFinite(hudOpacity) && hudOpacity >= 0.55 && hudOpacity <= 1) root.style.setProperty('--rdk-hud-opacity', String(hudOpacity));
+        if (localStorage.getItem('rdk.pg.perfSolid') === '1') root.classList.add('rdk-perf-solid');
+        if (localStorage.getItem('rdk.pg.perfNoAnim') === '1') root.classList.add('rdk-perf-no-anim');
       } catch (error) {
         root.dataset.theme = 'dark';
+        root.dataset.tone = 'dark';
         root.dataset.palette = 'amber';
         root.dataset.layout = 'standard';
         root.dataset.layoutSurface = 'floating';
         console.warn('Could not restore the initial RDK.PG appearance.', error);
       }
       root.lang = language;
-      root.classList.add('rdk-i18n-pending');
+      root.classList.add('rdk-i18n-pending', 'rdk-boot-pending');
     })();
   </script>
   <meta name="mobile-web-app-capable" content="yes" />
@@ -106,10 +111,13 @@
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/pwa-192x192.png" />
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" /><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin /><link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" media="print" onload="this.media='all'" />
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" /></noscript>
   <link rel="stylesheet" href="./workbench.css" />
+  <link rel="preload" as="fetch" crossorigin href="./icons/sprite.svg" /><link rel="preload" as="fetch" crossorigin href="./partials/modals.html" />
+  <link rel="modulepreload" href="./core/shellLoader.js" /><link rel="modulepreload" href="./app.js" /><link rel="modulepreload" href="./i18n.js" />
+  <link rel="modulepreload" href="./core/hudLayout.js" /><link rel="modulepreload" href="./core/themeManager.js" /><link rel="modulepreload" href="./core/viewport3d.js" />
   <script type="importmap">
     {
       "imports": {
@@ -213,6 +221,45 @@
         <div class="tree-list" id="tree-list">
           <div class="empty-state-inline" data-i18n="hier.empty">Abre un asset 3D, animación o nivel desde Assets para ver su jerarquía padre/hijo.</div>
         </div>
+      </div>
+      <div class="pane-body left-media-body" id="left-audio-sidebar" hidden>
+        <details class="group-box" open>
+          <summary>
+            <span class="summary-title" data-i18n="audio.xaTitle">Pistas de audio XA</span>
+            <button type="button" class="btn compact" id="btn-scan-xa" data-i18n="audio.scanXa">Escanear pistas XA</button>
+          </summary>
+          <div id="xa-list"></div>
+        </details>
+        <details class="group-box" open>
+          <summary>
+            <span class="summary-title" data-i18n="audio.sfxTitle">Bancos SPU ADPCM (.SGD / .SMP)</span>
+            <span class="tree-meta" id="sfx-count">0</span>
+          </summary>
+          <div id="sfx-list"></div>
+        </details>
+      </div>
+      <div class="pane-body left-media-body" id="left-video-sidebar" hidden>
+        <details class="group-box" open>
+          <summary>
+            <span class="summary-title" data-i18n="video.strTitle">Videos FMV (.STR)</span>
+            <span class="tree-meta" id="video-str-meta">0</span>
+          </summary>
+          <div id="video-str-list"></div>
+        </details>
+        <details class="group-box" open>
+          <summary>
+            <span class="summary-title" data-i18n="video.bsTitle">Pantallas Bitstream (.BS)</span>
+            <span class="tree-meta" id="video-bs-meta">—</span>
+          </summary>
+          <div id="video-bs-list"></div>
+        </details>
+        <details class="group-box" open>
+          <summary>
+            <span class="summary-title" data-i18n="video.demoTitle">Scripts / Input (Demo)</span>
+            <span class="tree-meta" id="video-demo-meta">—</span>
+          </summary>
+          <div id="video-demo-list"></div>
+        </details>
       </div>
     </aside>
 
@@ -438,52 +485,18 @@
         </div>
 
         <div class="view-panel" id="view-audio">
-          <div class="media-scroll" id="audio-container">
-            <details class="group-box" open>
-              <summary>
-                <span class="summary-title" data-i18n="audio.xaTitle">Pistas de audio XA</span>
-                <button type="button" class="btn compact" id="btn-scan-xa" data-i18n="audio.scanXa">Escanear pistas XA</button>
-              </summary>
-              <div id="xa-list"></div>
-            </details>
-            <details class="group-box" open>
-              <summary>
-                <span class="summary-title" data-i18n="audio.sfxTitle">Bancos SPU ADPCM (.SGD / .SMP)</span>
-                <span class="tree-meta" id="sfx-count">0</span>
-              </summary>
-              <div id="sfx-list"></div>
-            </details>
+          <div class="media-scroll media-stage-scroll" id="audio-container">
+            <section class="audio-stage-card" id="audio-stage" aria-label="Audio player">
+              <div class="audio-stage-icon" aria-hidden="true"><svg class="ic"><use href="#i-audio"/></svg></div>
+              <div class="audio-stage-title" id="audio-stage-title" data-i18n="audio.selectTrack">Selecciona una pista de audio</div>
+              <div class="audio-stage-meta" id="audio-stage-meta">—</div>
+            </section>
           </div>
         </div>
 
         <div class="view-panel" id="view-video">
-          <div class="media-scroll" id="video-container">
-            <div class="media-browser-layout">
-              <aside class="media-browser-sidebar" aria-label="Media sources">
-                <details class="group-box" open>
-                  <summary>
-                    <span class="summary-title" data-i18n="video.strTitle">Videos FMV (.STR)</span>
-                    <span class="tree-meta" id="video-str-meta">0</span>
-                  </summary>
-                  <div id="video-str-list"></div>
-                </details>
-                <details class="group-box" open>
-                  <summary>
-                    <span class="summary-title" data-i18n="video.bsTitle">Pantallas Bitstream (.BS)</span>
-                    <span class="tree-meta" id="video-bs-meta">—</span>
-                  </summary>
-                  <div id="video-bs-list"></div>
-                </details>
-                <details class="group-box" open>
-                  <summary>
-                    <span class="summary-title" data-i18n="video.demoTitle">Scripts / Input (Demo)</span>
-                    <span class="tree-meta" id="video-demo-meta">—</span>
-                  </summary>
-                  <div id="video-demo-list"></div>
-                </details>
-              </aside>
-              <section class="media-browser-stage" id="video-media-stage" aria-label="Media viewer"></section>
-            </div>
+          <div class="media-scroll media-stage-scroll" id="video-container">
+            <section class="media-browser-stage" id="video-media-stage" aria-label="Media viewer"></section>
           </div>
         </div>
 
@@ -926,12 +939,17 @@
               <input type="checkbox" id="opt-experimental-modules" />
               <span data-i18n="experimental.modules">Enable experimental modules and configs</span>
             </label>
-            <div class="hint-note" data-i18n="experimental.modulesHint">Enabled by default. Experimental configs and parser modules are available; this is separate from unlisted-disc probing.</div>
+            <div class="hint-note" data-i18n="experimental.modulesHint">Off by default. Enable to allow experimental configs and parser modules; this is separate from unlisted-disc probing.</div>
             <label class="check-row">
               <input type="checkbox" id="opt-uncatalogued-disc" />
               <span data-i18n="experimental.uncataloguedDisc">Try unlisted disc (experimental)</span>
             </label>
             <div class="hint-note" data-i18n="experimental.uncataloguedDiscHint">Try a disc image with the active PSX/MIPS parser and config even if canMount rejects it. This does not bypass config, integrity, or parser mount checks; an active parser/config pair is required.</div>
+            <label class="check-row">
+              <input type="checkbox" id="opt-experimental-video-text" />
+              <span data-i18n="experimental.videoText">Video text &amp; translation (external experiments)</span>
+            </label>
+            <div class="hint-note" data-i18n="experimental.videoTextHint">Enables optional client-side OCR and subtitle translation experiments on videos (no heavy AI or API tokens). Experimental and off by default.</div>
             <label class="check-row"><input type="checkbox" id="opt-dev-diag" /> <span data-i18n="view.devDiag">Developer diagnostics</span></label>
             <div class="hint-note" data-i18n="experimental.devDiagHint">Shows technical details for troubleshooting. Keep this off during normal use.</div>
           </div>

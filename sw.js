@@ -5,7 +5,7 @@
  *   and large binary disc files (.bin/.iso/.img).
  * - Supports message commands: RDK_SKIP_WAITING, RDK_PRECACHE_SHELL, RDK_PURGE_CACHES.
  */
-const CACHE_VERSION = 'rdk-pg-v99';
+const CACHE_VERSION = 'rdk-pg-v100';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -29,6 +29,9 @@ const SHELL_ASSETS = [
   './core/viewport3d.js',
   './core/viewport2d.js',
   './core/mediaViews.js',
+  './core/strAudioStream.js',
+  './core/videoSubtitles.js',
+  './core/subtitleWorker.js',
   './core/transcriptView.js',
   './core/previewRenderer.js',
   './core/metaSync.js',
@@ -171,7 +174,10 @@ async function cacheFirst(req, cacheName) {
 async function networkFirst(req, cacheName) {
   const cache = await caches.open(cacheName);
   try {
-    const res = await fetch(req);
+    const netReq = req.cache === 'only-if-cached'
+      ? req
+      : new Request(req, { cache: 'no-cache' });
+    const res = await fetch(netReq);
     if (res && res.ok) {
       cache.put(req, res.clone()).catch(() => {});
     }

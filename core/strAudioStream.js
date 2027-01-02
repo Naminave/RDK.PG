@@ -195,19 +195,24 @@ export function createStrAudioStreamPlayer({
     return first;
   };
 
+  const clampTargetSec = (val) => {
+    const raw = Math.max(0, Number(val) || 0);
+    return totalDur > 0 ? Math.min(totalDur, raw) : raw;
+  };
+
   const resetStreamAt = (targetSec) => {
     streamGen += 1;
     pumping = false;
     stopActiveNodes();
     preloadedFirst = null;
-    positionSec = Math.max(0, Number(targetSec) || 0);
+    positionSec = clampTargetSec(targetSec);
     anchorMediaTime = positionSec;
     anchorCtxTime = ctx ? ctx.currentTime : 0;
     nextRelSec = estimateRelSecForTime(positionSec);
     nextMediaTime = positionSec;
     nextCtxTime = 0;
     adpcmState = null;
-    streamDone = false;
+    streamDone = totalDur > 0 && positionSec >= totalDur - 0.05;
     ended = false;
   };
 
@@ -224,7 +229,7 @@ export function createStrAudioStreamPlayer({
       return getCurrentTime();
     },
     set currentTime(val) {
-      const target = Math.max(0, Number(val) || 0);
+      const target = clampTargetSec(val);
       const cur = getCurrentTime();
       if (Math.abs(target - cur) < 0.08 && !ended) {
         positionSec = target;
@@ -232,13 +237,16 @@ export function createStrAudioStreamPlayer({
       }
       const wasPlaying = !paused;
       resetStreamAt(target);
-      if (wasPlaying) {
+      if (wasPlaying && !streamDone) {
         const audioCtx = ensureContext();
         if (audioCtx) {
           anchorCtxTime = audioCtx.currentTime;
           nextCtxTime = audioCtx.currentTime + 0.015;
           pump(streamGen);
         }
+      } else if (wasPlaying && streamDone) {
+        paused = true;
+        ended = true;
       }
     },
     get playbackRate() {
@@ -281,8 +289,15 @@ export function createStrAudioStreamPlayer({
         await audioCtx.resume().catch(() => {});
       }
       if (!paused) return;
-      if (ended) {
+      if (ended && (totalDur <= 0 || positionSec >= totalDur - 0.1)) {
         resetStreamAt(0);
+      } else if (ended) {
+        ended = false;
+      }
+      if (totalDur > 0 && positionSec >= totalDur - 0.05) {
+        paused = true;
+        ended = true;
+        return;
       }
       paused = false;
       ended = false;

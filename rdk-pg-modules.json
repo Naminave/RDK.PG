@@ -1,9 +1,9 @@
 {
   "schema": "rdk-pg-modules/v1",
-  "version": "2.2.18",
+  "version": "2.2.19",
   "playground_api_version": 2,
-  "buildHash": "rdk-pg-v99",
-  "coreHash": "shell-v99",
+  "buildHash": "rdk-pg-v100",
+  "coreHash": "shell-v100",
   "notes": "Zero-build ES module manifest for GitHub Pages with strict PLAY (runtime) and PLOT (editor) separation. Hot-reloadable modules can be re-imported at runtime without reloading the entire page; core shell updates escalate cleanly to a full page reload.",
   "externalContracts": {
     "modulesRepo": "https://github.com/Naminave/RDK.PG.Modules",

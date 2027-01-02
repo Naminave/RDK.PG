@@ -1,4 +1,4 @@
-import { getPreferredLanguage, setLanguage, t } from './i18n.js';
+import { getPreferredLanguage, hasPreloadedLocale, setLanguage, t } from './i18n.js';
 import {
   autoResolveModuleForDisc,
   loadCompatibilityCatalog,
@@ -98,6 +98,7 @@ const PERF_NO_ANIM_KEY = 'rdk.pg.perfNoAnim';
 const EXPERIMENTAL_PLOT_KEY = 'rdk.pg.experimentalPlotTools';
 const EXPERIMENTAL_MODULES_KEY = 'rdk.pg.experimentalModules';
 const EXPERIMENTAL_UNCATALOGUED_DISC_KEY = 'rdk.pg.experimentalUncataloguedDisc';
+const EXPERIMENTAL_VIDEO_TEXT_KEY = 'rdk.pg.experimentalVideoText';
 const HUD_OPACITY_KEY = 'rdk.pg.hudOpacity';
 const AUDIO_VOL_KEY = 'rdk.pg.audioVol';
 const PALETTE_KEY = THEME_STORAGE_KEYS.palette;
@@ -168,6 +169,7 @@ const state = {
   parsersBaseUrl: '',
   moduleCtx: null,   // { configUrl, parserUrl, runtime, config, plugin, wasmLoader }
   session: null,
+  mountToken: 0,
   centerTab: 'scene3d',
   sceneMode: '3d',
   sceneAspect: loadSavedSceneAspect(),
@@ -191,6 +193,7 @@ const state = {
   collapsedNodeIds: new Set(),
   activeHierNodes: [],
   rootSelectionRows: [],
+  mediaSelection: { video: null, audio: null },
   selectedInfo: null,
   objectUrls: [],
   leftOpen: true,
@@ -223,8 +226,9 @@ const state = {
   muted: false,
   audioLoopMode: AUDIO_LOOP_MODES.includes(localStorage.getItem(AUDIO_LOOP_KEY)) ? localStorage.getItem(AUDIO_LOOP_KEY) : 'off',
   showExperimentalPlotTools: localStorage.getItem(EXPERIMENTAL_PLOT_KEY) === '1',
-  allowExperimentalModules: localStorage.getItem(EXPERIMENTAL_MODULES_KEY) !== '0',
+  allowExperimentalModules: localStorage.getItem(EXPERIMENTAL_MODULES_KEY) === '1',
   tryUncataloguedDisc: localStorage.getItem(EXPERIMENTAL_UNCATALOGUED_DISC_KEY) === '1',
+  experimentalVideoText: localStorage.getItem(EXPERIMENTAL_VIDEO_TEXT_KEY) === '1',
   pipMode: 'inline',
 };
 
@@ -1328,6 +1332,7 @@ function updatePaneLayout() {
   workbench.classList.remove('mobile-drawer-open', 'drawer-left-open', 'drawer-right-open');
   $('btn-toggle-left')?.setAttribute('aria-pressed', String(state.leftOpen));
   $('btn-toggle-right')?.setAttribute('aria-pressed', String(state.rightOpen));
+  window.dispatchEvent(new CustomEvent('rdk-pg:left-pane-changed', { detail: { open: state.leftOpen } }));
   applyModularColumnSizes();
   syncAdaptiveActionSlots();
   if (orientationChanged) syncDockUI();
@@ -1913,10 +1918,29 @@ function syncEditorUI() {
   if (redoBtn) redoBtn.disabled = !editorBridge.commands.canRedo;
 }
 
-function refreshVideoView() {
+let renderedVideoSession = null;
+let renderedVideoConfig = null;
+let videoViewInitialized = false;
+
+function refreshVideoView({ force = false } = {}) {
+  const strList = $('video-str-list');
+  const nextSession = state.session;
+  const nextConfig = state.moduleCtx?.config || null;
+  if (
+    !force
+    && videoViewInitialized
+    && renderedVideoSession === nextSession
+    && renderedVideoConfig === nextConfig
+    && typeof strList?._cleanup === 'function'
+  ) {
+    return Promise.resolve();
+  }
+  renderedVideoSession = nextSession;
+  renderedVideoConfig = nextConfig;
+  videoViewInitialized = true;
   return renderVideoUiView(
     {
-      strList: $('video-str-list'),
+      strList,
       strMeta: $('video-str-meta'),
       bsList: $('video-bs-list'),
       bsMeta: $('video-bs-meta'),
@@ -1924,12 +1948,17 @@ function refreshVideoView() {
       demoMeta: $('video-demo-meta'),
     },
     {
-      session: state.session,
-      config: state.moduleCtx?.config || null,
+      session: nextSession,
+      config: nextConfig,
       objectUrls: state.objectUrls,
       t,
       onInspectImage: openImageLightbox,
       workerPool,
+      experimentalVideoText: state.experimentalVideoText,
+      onSelectMedia: (rows) => {
+        state.mediaSelection.video = Array.isArray(rows) ? rows : null;
+        if (state.centerTab === 'video') renderSelectionForCurrentTab();
+      },
     }
   );
 }
@@ -2029,6 +2058,7 @@ async function connectModule({
   expectedParserSha = '',
   parserExperimental = null,
   cacheBust = false,
+  skipRefresh = false,
 } = {}) {
   const progressId = beginHeaderProgress('cfg.loading');
   try {
@@ -2058,8 +2088,8 @@ async function connectModule({
     pipController.syncTitles();
     renderMetaPanel();
     syncPageMeta();
-    if (state.centerTab === 'video') await refreshVideoView();
-    if (state.centerTab === 'reader') renderReaderPanel();
+    if (!skipRefresh && state.centerTab === 'video') await refreshVideoView();
+    if (!skipRefresh && state.centerTab === 'reader') renderReaderPanel();
     embedBridge?.emit('module-loaded', {
       gameId: ctx.config.game_id,
       title: ctx.config.title,
@@ -2257,6 +2287,51 @@ function syncBsoUI() {
   trayWave.setPlaying(playing);
   applyAudioVolume();
   renderBsoTrayPlaylist();
+  syncAudioStage();
+}
+
+function syncAudioStage() {
+  const titleEl = $('audio-stage-title');
+  const metaEl = $('audio-stage-meta');
+  const track = audioDeck.activeTrack;
+  if (titleEl) titleEl.textContent = track?.title || t('audio.selectTrack');
+  if (metaEl) {
+    metaEl.textContent = track
+      ? [track.meta, track.durationLabel].filter(Boolean).join(' · ') || '—'
+      : '—';
+  }
+}
+
+function syncLeftPaneContext(tab = state.centerTab) {
+  const isVideo = tab === 'video';
+  const isAudio = tab === 'audio';
+  const hierEl = $('left-hierarchy');
+  const audioEl = $('left-audio-sidebar');
+  const videoEl = $('left-video-sidebar');
+  const videoInStage = videoEl?.parentElement?.id === 'video-media-stage';
+  if (hierEl) hierEl.hidden = isVideo || isAudio;
+  if (audioEl) audioEl.hidden = !isAudio;
+  if (videoEl) videoEl.hidden = videoInStage ? false : !isVideo;
+  const titleEl = document.querySelector('#pane-left .pane-tabs-title');
+  if (titleEl) {
+    const key = isVideo ? 'tab.video' : (isAudio ? 'tab.audio' : 'nav.hierarchy');
+    titleEl.dataset.i18n = key;
+    titleEl.textContent = t(key);
+  }
+}
+
+function renderSelectionForCurrentTab() {
+  const box = $('insp-selection');
+  if (!box) return;
+  if (state.centerTab === 'video' && state.mediaSelection.video?.length) {
+    setKv(box, state.mediaSelection.video);
+    return;
+  }
+  if (state.centerTab === 'audio' && state.mediaSelection.audio?.length) {
+    setKv(box, state.mediaSelection.audio);
+    return;
+  }
+  syncSelectionInspector();
 }
 
 function setBsoTrayOpen(open) {
@@ -2450,9 +2525,11 @@ function resetAudioDeck() {
   }
   audioDeck.tracks = [];
   audioDeck.activeTrack = null;
+  state.mediaSelection.audio = null;
   if ($('bso-tray-download')) $('bso-tray-download').disabled = true;
   syncDeckRowIcons();
   syncDeckTime();
+  syncAudioStage();
 }
 
 async function selectAudioTrack(track) {
@@ -2468,8 +2545,15 @@ async function selectAudioTrack(track) {
 
   const token = ++audioDeck.loadToken;
   audioDeck.activeTrack = track;
+  state.mediaSelection.audio = [
+    ['Type', 'Audio Track'],
+    ['Name', track.title || track.id || '—'],
+    ['Format', track.meta || '—'],
+    ['Duration', track.durationLabel || '—'],
+  ];
   if ($('bso-tray-download')) $('bso-tray-download').disabled = true;
   syncDeckRowIcons();
+  if (state.centerTab === 'audio') renderSelectionForCurrentTab();
   if ($('bso-tray-sub')) {
     $('bso-tray-sub').textContent = `${track.meta} · ${track.durationLabel} · ...`;
   }
@@ -2512,7 +2596,7 @@ function isDevDiagEnabled() {
 }
 
 function areExperimentalModulesEnabled() {
-  return localStorage.getItem(EXPERIMENTAL_MODULES_KEY) !== '0';
+  return localStorage.getItem(EXPERIMENTAL_MODULES_KEY) === '1';
 }
 
 function friendlyModuleError(error, fallbackKey) {
@@ -2565,12 +2649,14 @@ async function mountDiscFile(file) {
       || !state.moduleCtx
       || !state.moduleCtx.plugin.canMount(file, state.moduleCtx.config))
   );
+  let cachedResolved = null;
   if (!shouldResolveForCurrentContext && isDiscImageFile(file) && state.configsIndexUrl && state.moduleCtx?.config) {
     try {
       const resolved = await autoResolveModuleForDisc(file, state.configsIndexUrl, state.parsersBaseUrl, {
         cacheBust: false,
         allowExperimental: areExperimentalModulesEnabled(),
       });
+      cachedResolved = resolved;
       if (resolvedDiscHasDifferentGame(resolved, state.moduleCtx.config.game_id)) {
         shouldResolveForCurrentContext = true;
       }
@@ -2578,13 +2664,15 @@ async function mountDiscFile(file) {
   }
   if (!state.moduleCtx || shouldResolveForCurrentContext) {
     if (state.configsIndexUrl || plotSuiteFile) {
-      let resolved;
+      let resolved = cachedResolved;
       const progressId = beginHeaderProgress('progress.resolveModule', file.name);
       try {
-        resolved = await autoResolveModuleForDisc(file, state.configsIndexUrl, state.parsersBaseUrl, {
-          cacheBust: true,
-          allowExperimental: areExperimentalModulesEnabled(),
-        });
+        if (!resolved || !resolvedDiscHasDifferentGame(resolved, state.moduleCtx?.config?.game_id)) {
+          resolved = await autoResolveModuleForDisc(file, state.configsIndexUrl, state.parsersBaseUrl, {
+            cacheBust: true,
+            allowExperimental: areExperimentalModulesEnabled(),
+          });
+        }
         $('modal-config-url').value = resolved.configUrl || '';
         $('modal-parser-url').value = resolved.parserUrl;
       } catch (err) {
@@ -2603,6 +2691,7 @@ async function mountDiscFile(file) {
         expectedParserSha: resolved.expectedParserSha || '',
         parserExperimental: resolved.parserExperimental ?? null,
         cacheBust: true,
+        skipRefresh: true,
       });
       if (!connected) return;
     }
@@ -2622,8 +2711,49 @@ async function mountDiscFile(file) {
     showBanner(t('drop.fileDoesNotMatch'), 'warn');
     return;
   }
+  const mountToken = ++state.mountToken;
+  const prevSession = state.session;
+  state.session = null;
+  if (prevSession) {
+    try { prevSession.dispose?.(); } catch {}
+    try { prevSession.raw?.dispose?.(); } catch {}
+  }
   clearObjectUrls();
   previewRenderer.clearCache();
+  viewport.clear();
+  if ($('img-grid')) $('img-grid').innerHTML = '';
+  if ($('sfx-list')) $('sfx-list').innerHTML = '';
+  if ($('sfx-count')) $('sfx-count').textContent = '0';
+  if ($('xa-list')) $('xa-list').innerHTML = '';
+  const prevStrList = $('video-str-list');
+  if (typeof prevStrList?._cleanup === 'function') {
+    try { prevStrList._cleanup(); } catch {}
+    prevStrList._cleanup = null;
+  }
+  renderedVideoSession = null;
+  renderedVideoConfig = null;
+  videoViewInitialized = false;
+  if (prevStrList) prevStrList.innerHTML = '';
+  const videoStage = $('video-media-stage');
+  if (videoStage) {
+    const hostedVideoSidebar = videoStage.querySelector('#left-video-sidebar');
+    if (hostedVideoSidebar) {
+      const anchor = $('left-audio-sidebar') || $('left-hierarchy');
+      const leftPane = $('pane-left');
+      if (anchor?.parentElement) anchor.after(hostedVideoSidebar);
+      else if (leftPane) leftPane.appendChild(hostedVideoSidebar);
+      hostedVideoSidebar.hidden = state.centerTab !== 'video';
+    }
+    if (document.fullscreenElement === videoStage && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+    videoStage.classList.remove('has-media-deck', 'is-fullscreen-layout', 'playlist-hidden');
+    videoStage.replaceChildren();
+  }
+  state.mediaSelection = { video: null, audio: null };
+  if ($('video-bs-list')) $('video-bs-list').innerHTML = '';
+  if ($('video-demo-list')) $('video-demo-list').innerHTML = '';
+  syncAudioStage();
   state.remoteFileUrl = file?.isHttpRange ? (file.url || '') : '';
   state.cachedImages = null;
   state.unifiedAssets = [];
@@ -2637,6 +2767,10 @@ async function mountDiscFile(file) {
   const progressId = beginHeaderProgress('status.mounting', file.name);
   try {
     const rawSession = await plugin.mount(file, config);
+    if (mountToken !== state.mountToken) {
+      try { rawSession?.dispose?.(); } catch {}
+      return;
+    }
     const session = adaptSession(trackParserSession(rawSession), config, rawSession);
     state.session = session;
     workerPool.setCodecModuleUrl(session?.workerCodecsUrl || null);
@@ -2651,24 +2785,30 @@ async function mountDiscFile(file) {
     pipController.syncTitles();
     state.dock.hasAssets = true;
     await ensureUnifiedAssets({ includeImages: isHudDockOpen('assets') });
+    if (mountToken !== state.mountToken) return;
     refreshAssetsView();
     renderMetaPanel();
     syncDockUI();
     if (session.listSfxBanks) {
       const banks = (await session.listSfxBanks()) || [];
+      if (mountToken !== state.mountToken) return;
       renderSfxBanks($('sfx-list'), $('sfx-count'), session, banks, state.objectUrls, workerPool, {
         onSelectTrack: selectAudioTrack,
         registerTrack: registerAudioTrack,
       });
       syncBsoUI();
     }
-    $('xa-list').innerHTML = '';
-    if (state.centerTab === 'video') await refreshVideoView();
+    if ($('xa-list')) $('xa-list').innerHTML = '';
+    if (state.centerTab === 'video') {
+      await refreshVideoView({ force: true });
+      if (mountToken !== state.mountToken) return;
+    }
     renderReaderPanel();
-    const firstS3D = (session.listS3D ? session.listS3D()[0] : null)
+    const firstS3DEntry = (session.listS3D ? session.listS3D()[0] : null)
       || (session.listPackedS3D ? session.listPackedS3D()[0]?.id : null);
-    if (firstS3D) {
-      await selectS3D(firstS3D);
+    if (firstS3DEntry) {
+      await selectS3D(firstS3DEntry);
+      if (mountToken !== state.mountToken) return;
     } else {
       renderHierarchy([]);
       if (session.caps?.plotsuite && state.centerTab === 'scene3d') {
@@ -2677,6 +2817,7 @@ async function mountDiscFile(file) {
     }
     hideBanner();
   } catch (err) {
+    if (mountToken !== state.mountToken) return;
     showBanner(t('drop.mountFailed'), 'error');
     logModuleError('Could not open the selected file.', err);
   } finally {
@@ -2698,7 +2839,9 @@ function applyAssetControlsUI() {
 }
 
 async function ensureUnifiedAssets({ includeImages = false } = {}) {
-  if (!state.session) {
+  const targetSession = state.session;
+  const mountToken = state.mountToken;
+  if (!targetSession) {
     state.unifiedAssets = [];
     state.assetSources = ['Resources'];
     state.assetsImagesLoaded = false;
@@ -2708,7 +2851,8 @@ async function ensureUnifiedAssets({ includeImages = false } = {}) {
   try {
     const shouldLoadImages = includeImages && !state.assetsImagesLoaded;
     const cachedImgs = shouldLoadImages ? null : (state.cachedImages || []);
-    const catalog = await buildUnifiedAssetCatalog(state.session, cachedImgs);
+    const catalog = await buildUnifiedAssetCatalog(targetSession, cachedImgs);
+    if (mountToken !== state.mountToken || targetSession !== state.session) return;
     state.unifiedAssets = catalog.assets;
     state.assetSources = catalog.sources.length ? catalog.sources : ['Resources'];
     if (shouldLoadImages) {
@@ -2902,7 +3046,7 @@ async function openAssetItem(asset) {
   }
   if (asset.kind === 'model3d') {
     await switchCenterTab('scene3d');
-    await selectS3D(asset.ref);
+    await selectS3D(typeof asset.ref === 'string' && asset.format ? { name: asset.ref, format: asset.format } : asset.ref);
     if (isCompactViewport()) closeDrawers();
   } else if (asset.kind === 'anim3d') {
     await switchCenterTab('scene3d');
@@ -3772,11 +3916,17 @@ function renderActionTimeline() {
   renderActionTimelineFrame();
 }
 
-async function selectS3D(name) {
+async function selectS3D(entryOrName) {
+  const name = typeof entryOrName === 'string' ? entryOrName : (entryOrName?.name || entryOrName?.path || '');
+  if (!name) return;
+  const format = typeof entryOrName === 'object' && entryOrName?.format
+    ? String(entryOrName.format).replace(/^\./, '').toUpperCase()
+    : 'S3D';
+  const mountToken = state.mountToken;
   const progressId = beginHeaderProgress('progress.loadAsset', name);
   try {
-    const parsed = await viewport.showS3D(name);
-    if (!parsed) return;
+    const parsed = await viewport.showS3D(entryOrName);
+    if (!parsed || mountToken !== state.mountToken) return;
     state.selectedLabel = name;
     state.selectedNodeId = null;
     state.selectedNodeIds.clear();
@@ -3800,7 +3950,7 @@ async function selectS3D(name) {
       ? Boolean(state.session.isS3DReferencedByWec(name))
       : !Boolean(state.session?.isS3DUnused?.(name));
     state.rootSelectionRows = [
-      ['Type', '.S3D'],
+      ['Type', `.${format}`],
       ['Name', name],
       ['WEC reference', referenced ? 'Yes' : 'No (not in available .WEC files)'],
       ['Vertices', String(parsed.vCnt)],
@@ -4281,7 +4431,24 @@ async function switchCenterTab(tab) {
   if (isCompactViewport() && state.drawerSide !== null) state.drawerSide = null;
   document.querySelectorAll('[data-center-tab]').forEach(b => b.classList.toggle('active', b.dataset.centerTab === tab));
   document.querySelectorAll('.view-panel').forEach(p => p.classList.toggle('active', p.id === `view-${tab}`));
+  if (tab !== 'video') {
+    const videoStage = $('video-media-stage');
+    const hostedVideoSidebar = videoStage?.querySelector('#left-video-sidebar');
+    if (hostedVideoSidebar) {
+      const anchor = $('left-audio-sidebar') || $('left-hierarchy');
+      const leftPane = $('pane-left');
+      if (anchor?.parentElement) anchor.after(hostedVideoSidebar);
+      else if (leftPane) leftPane.appendChild(hostedVideoSidebar);
+    }
+    if (document.fullscreenElement === videoStage && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+    videoStage?.classList.remove('is-fullscreen-layout', 'playlist-hidden');
+    videoStage?.querySelector('.video-deck')?.classList.remove('is-fullscreen');
+  }
+  syncLeftPaneContext(tab);
   updatePaneLayout();
+  renderSelectionForCurrentTab();
   if (tab === 'scene3d') {
     if (state.sceneMode === '2d') {
       const vp = ensureSceneViewport2D();
@@ -4294,6 +4461,9 @@ async function switchCenterTab(tab) {
     requestAnimationFrame(() => syncGameCanvasSize());
   }
   syncDockUI();
+  if (tab === 'audio') {
+    syncAudioStage();
+  }
   if (tab === 'video') {
     state.dock.collapsed = true;
     state.dock.libraryCollapsed = true;
@@ -4713,6 +4883,11 @@ function wireEvents() {
     state.dock.savedLeftOpen = null;
     updatePaneLayout();
   });
+  window.addEventListener('rdk-pg:toggle-left-pane', () => {
+    state.leftOpen = !state.leftOpen;
+    state.dock.savedLeftOpen = null;
+    updatePaneLayout();
+  });
   $('btn-toggle-bottom').addEventListener('click', () => {
     const avail = getDockAvailability();
     const rightKeys = getDockKeysInSlot('rightBottom').filter((k) => avail[k]);
@@ -5032,7 +5207,7 @@ function wireEvents() {
   });
   window.addEventListener('storage', (event) => {
     if (event.key !== EXPERIMENTAL_MODULES_KEY) return;
-    state.allowExperimentalModules = event.newValue !== '0';
+    state.allowExperimentalModules = event.newValue === '1';
     if (!state.allowExperimentalModules) {
       window.location.reload();
       return;
@@ -5047,6 +5222,17 @@ function wireEvents() {
     state.showExperimentalPlotTools = e.target.checked;
     localStorage.setItem(EXPERIMENTAL_PLOT_KEY, state.showExperimentalPlotTools ? '1' : '0');
     applyExperimentalPlotVisibility();
+  });
+  $('opt-experimental-video-text')?.addEventListener('change', (e) => {
+    state.experimentalVideoText = e.target.checked;
+    localStorage.setItem(EXPERIMENTAL_VIDEO_TEXT_KEY, state.experimentalVideoText ? '1' : '0');
+    window.dispatchEvent(new CustomEvent('rdk-pg:video-text-toggle', { detail: { enabled: state.experimentalVideoText } }));
+  });
+  window.addEventListener('storage', (event) => {
+    if (event.key !== EXPERIMENTAL_VIDEO_TEXT_KEY) return;
+    state.experimentalVideoText = event.newValue === '1';
+    if ($('opt-experimental-video-text')) $('opt-experimental-video-text').checked = state.experimentalVideoText;
+    window.dispatchEvent(new CustomEvent('rdk-pg:video-text-toggle', { detail: { enabled: state.experimentalVideoText } }));
   });
   $('btn-import-plot-theme')?.addEventListener('click', () => $('plot-theme-file-input')?.click());
   $('plot-theme-file-input')?.addEventListener('change', async (e) => {
@@ -5588,6 +5774,9 @@ function wireEvents() {
     applyAmbientBackground();
     syncLoopUI();
     syncPageMeta();
+    syncLeftPaneContext(state.centerTab);
+    syncAudioStage();
+    renderSelectionForCurrentTab();
     if (state.centerTab === 'video') refreshVideoView();
     if (state.centerTab === 'reader') renderReaderPanel();
     if ($('share-modal').classList.contains('open')) updateShareOutputs();
@@ -5698,79 +5887,105 @@ function initEmbedApi() {
   });
 }
 
+function revealBootWorkspace() {
+  const root = document.documentElement;
+  const reduceMotion = root.classList.contains('rdk-perf-no-anim')
+    || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  requestAnimationFrame(() => {
+    if (!reduceMotion) root.classList.add('rdk-boot-entering');
+    root.classList.remove('rdk-i18n-pending', 'rdk-boot-pending');
+    if (!reduceMotion) {
+      window.setTimeout(() => root.classList.remove('rdk-boot-entering'), 260);
+    }
+  });
+}
+
 async function boot() {
   const lang = getPreferredLanguage();
   $('lang-picker').value = lang;
-  try {
-    await setLanguage(lang);
-  } catch (error) {
+  const hasCachedLocale = hasPreloadedLocale(lang);
+  const localeSyncPromise = setLanguage(lang, {
+    silentIfUnchanged: hasCachedLocale,
+    cacheMode: hasCachedLocale ? 'no-cache' : 'default',
+  }).catch((error) => {
     console.error(`Could not initialize the ${lang} locale.`, error);
     showBanner(`Could not load language ${lang}: ${error.message}`, 'error');
-  } finally {
-    document.documentElement.classList.remove('rdk-i18n-pending');
-  }
-  applyExperimentalPlotVisibility();
-  if (embedParams.embed) {
-    document.body.classList.add('embed-mode');
-    if (embedParams.ui === 'none') document.body.classList.add('embed-ui-none');
-  }
-  initSplitters();
-  initHudDragAndDrop();
-  wireEvents();
-  layoutStore.subscribe((snap) => applyLayoutStateSnapshot(snap, { update: true }));
-  applyLayoutStateSnapshot(layoutStore.getState(), { update: false });
-  installGlobalLayoutApi(layoutStore, {
-    onSetCollapsed: (moduleId, collapsed) => {
-      if (moduleId === 'tree') {
-        state.leftOpen = !collapsed;
-        updatePaneLayout();
-      } else if (moduleId === 'info') {
-        state.rightOpen = !collapsed;
-        updatePaneLayout();
-      } else {
-        const dockKey = MODULE_TO_DOCK_KEY[moduleId] || moduleId;
-        const slot = getDockModuleSlot(dockKey);
-        if (slot === 'centerTabs') state.centerDockTab = collapsed ? null : dockKey;
-        else if (slot === 'rightBottom') {
-          state.dock.libraryCollapsed = collapsed;
-          if (!collapsed) state.dock.rightTab = dockKey;
+  });
+  let savedRenderer = 'webgl2';
+  try {
+    if (!hasCachedLocale) {
+      await localeSyncPromise;
+    }
+    applyExperimentalPlotVisibility();
+    if (embedParams.embed) {
+      document.body.classList.add('embed-mode');
+      if (embedParams.ui === 'none') document.body.classList.add('embed-ui-none');
+    }
+    initSplitters();
+    initHudDragAndDrop();
+    wireEvents();
+    layoutStore.subscribe((snap) => applyLayoutStateSnapshot(snap, { update: true }));
+    applyLayoutStateSnapshot(layoutStore.getState(), { update: false });
+    installGlobalLayoutApi(layoutStore, {
+      onSetCollapsed: (moduleId, collapsed) => {
+        if (moduleId === 'tree') {
+          state.leftOpen = !collapsed;
+          updatePaneLayout();
+        } else if (moduleId === 'info') {
+          state.rightOpen = !collapsed;
+          updatePaneLayout();
         } else {
-          state.dock.collapsed = collapsed;
-          if (!collapsed) state.dock.leftTab = dockKey;
+          const dockKey = MODULE_TO_DOCK_KEY[moduleId] || moduleId;
+          const slot = getDockModuleSlot(dockKey);
+          if (slot === 'centerTabs') state.centerDockTab = collapsed ? null : dockKey;
+          else if (slot === 'rightBottom') {
+            state.dock.libraryCollapsed = collapsed;
+            if (!collapsed) state.dock.rightTab = dockKey;
+          } else {
+            state.dock.collapsed = collapsed;
+            if (!collapsed) state.dock.leftTab = dockKey;
+          }
+          syncDockUI();
         }
-        syncDockUI();
-      }
-    },
-  });
-  installGlobalScrollableTabsApi();
-  initScrollableTabs({
-    labelLeft: t('tabs.scrollLeft'),
-    labelRight: t('tabs.scrollRight'),
-  });
-  initEmbedApi();
-  applyAssetControlsUI();
-  refreshAssetsView();
-  renderRuntimeSummary();
-  renderMetaPanel();
-  syncBsoUI();
-  applyAudioVolume();
-  syncSlideHudKv();
-  syncEditorUI();
-  const savedBackdrop = embedParams.backdrop || localStorage.getItem(BACKDROP_KEY) || 'auto';
-  applyViewportBackdrop(savedBackdrop);
-  const devDiag = isDevDiagEnabled();
-  $('opt-dev-diag').checked = devDiag;
-  applyDevDiagVisibility(devDiag);
-  $('opt-experimental-modules').checked = state.allowExperimentalModules;
-  $('opt-uncatalogued-disc').checked = state.tryUncataloguedDisc;
-  const rawRenderer = localStorage.getItem(RENDERER_KEY);
-  const requestedRenderer = embedParams.rendererSpecified ? embedParams.renderer : rawRenderer;
-  const savedRenderer = ['webgl2', 'webgpu', 'webgl-compat'].includes(requestedRenderer) ? requestedRenderer : 'webgl2';
-  $('opt-renderer').value = savedRenderer;
-  $('opt-layout-mode').value = state.layout;
-  updatePaneLayout();
-  setSceneAspect(state.sceneAspect);
-  setSceneMode(state.sceneMode);
+      },
+    });
+    installGlobalScrollableTabsApi();
+    initScrollableTabs({
+      labelLeft: t('tabs.scrollLeft'),
+      labelRight: t('tabs.scrollRight'),
+    });
+    initEmbedApi();
+    applyAssetControlsUI();
+    refreshAssetsView();
+    renderRuntimeSummary();
+    renderMetaPanel();
+    syncBsoUI();
+    applyAudioVolume();
+    syncSlideHudKv();
+    syncEditorUI();
+    const savedBackdrop = embedParams.backdrop || localStorage.getItem(BACKDROP_KEY) || 'auto';
+    applyViewportBackdrop(savedBackdrop);
+    const devDiag = isDevDiagEnabled();
+    $('opt-dev-diag').checked = devDiag;
+    applyDevDiagVisibility(devDiag);
+    $('opt-experimental-modules').checked = state.allowExperimentalModules;
+    $('opt-uncatalogued-disc').checked = state.tryUncataloguedDisc;
+    if ($('opt-experimental-video-text')) $('opt-experimental-video-text').checked = state.experimentalVideoText;
+    const rawRenderer = localStorage.getItem(RENDERER_KEY);
+    const requestedRenderer = embedParams.rendererSpecified ? embedParams.renderer : rawRenderer;
+    savedRenderer = ['webgl2', 'webgpu', 'webgl-compat'].includes(requestedRenderer) ? requestedRenderer : 'webgl2';
+    $('opt-renderer').value = savedRenderer;
+    $('opt-layout-mode').value = state.layout;
+    syncLeftPaneContext(state.centerTab);
+    syncAudioStage();
+    updatePaneLayout();
+    syncDockUI();
+    setSceneAspect(state.sceneAspect);
+    setSceneMode(state.sceneMode);
+  } finally {
+    revealBootWorkspace();
+  }
+
   await viewport.init(savedRenderer);
   if (embedParams.mode) {
     viewport.setRenderMode(embedParams.mode);
@@ -5779,9 +5994,11 @@ async function boot() {
     });
   }
 
-  await loadInternalManifest().catch(() => null);
+  const [, catalog] = await Promise.all([
+    loadInternalManifest().catch(() => null),
+    loadPresetsCatalog('./presets.json').catch(() => ({ presets: [], configsIndexUrl: '', parsersBaseUrl: '' })),
+  ]);
   renderRuntimeSummary();
-  const catalog = await loadPresetsCatalog('./presets.json');
   state.presets = catalog.presets;
   state.configsIndexUrl = catalog.configsIndexUrl;
   state.parsersBaseUrl = catalog.parsersBaseUrl;

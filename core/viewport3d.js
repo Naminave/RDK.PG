@@ -1205,8 +1205,13 @@ export class RdkViewport3D {
     }
   }
 
-  async showS3D(name) {
+  async showS3D(entryOrName) {
     if (!this.session) return null;
+    const name = typeof entryOrName === 'string' ? entryOrName : (entryOrName?.name || entryOrName?.path || '');
+    if (!name) return null;
+    const format = typeof entryOrName === 'object' && entryOrName?.format
+      ? String(entryOrName.format).replace(/^\./, '').toUpperCase()
+      : 'S3D';
     const seq = ++this._loadSeq;
     const src = this.session.raw || this.session;
     const parsed = await src.getS3D(name);
@@ -1232,7 +1237,7 @@ export class RdkViewport3D {
     this.fitCamera(true);
     const hasVCol = parsed.buckets.some(b => b.color && b.color.length === b.pos.length);
     this._emitTexStrip();
-    this.onHudUpdate({ selection: `.S3D ${name} · ${parsed.vCnt}v · ${parsed.ft3} FT3 · ${parsed.ft4} FT4 · ${parsed.gt3} GT3 · ${parsed.gt4} GT4${hasVCol ? ' · RGB' : ''}` });
+    this.onHudUpdate({ selection: `.${format} ${name} · ${parsed.vCnt}v · ${parsed.ft3} FT3 · ${parsed.ft4} FT4 · ${parsed.gt3} GT3 · ${parsed.gt4} GT4${hasVCol ? ' · RGB' : ''}` });
     return parsed;
   }
 

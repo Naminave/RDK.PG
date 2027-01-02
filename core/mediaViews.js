@@ -15,6 +15,17 @@ import {
   triggerBlobDownload,
 } from '../editor/exporters.js';
 import { createStrAudioStreamPlayer } from './strAudioStream.js';
+import {
+  ASR_MODELS,
+  SUBTITLE_ENGINES,
+  cuesToPlotTranscriptDB,
+  cuesToSrt,
+  cuesToVtt,
+  findActiveCue,
+  getEngineAvailability,
+  streamTranscribeAndTranslateAudioBlob,
+  translateCues,
+} from './videoSubtitles.js';
 
 export function renderImagesView(gridEl, items, filterKind = 'all', query = '', { onInspect, emptyText = '' } = {}) {
   gridEl.innerHTML = '';
@@ -657,8 +668,18 @@ export function renderXaTracks(containerEl, session, tracks, objectUrls, { onSel
  *   - Bitstream Screens (.BS): session.listBsScreens(), session.decodeBsScreen(item)
  *   - Demo Input: session.listDemoInputs() | session.loadDemoInput(entry)
  */
-export async function renderVideoUiView(containers, { session, config, objectUrls, t, onInspectImage, workerPool = null }) {
+export async function renderVideoUiView(containers, {
+  session,
+  config,
+  objectUrls,
+  t,
+  onInspectImage,
+  workerPool = null,
+  experimentalVideoText = false,
+  onSelectMedia = null,
+}) {
   const { strList, strMeta, bsList, bsMeta, demoList, demoMeta } = containers;
+  const mediaStage = document.getElementById('video-media-stage');
   // Clean up any active STR playback timers or BS IntersectionObservers from previous renders.
   if (typeof strList._cleanup === 'function') {
     strList._cleanup();
@@ -675,9 +696,20 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
     }
   };
 
-  strList.classList.remove('has-video-deck', 'is-fullscreen-layout');
+  strList.classList.remove('has-video-deck', 'is-fullscreen-layout', 'playlist-hidden');
   strList.innerHTML = '';
-  document.getElementById('video-media-stage')?.replaceChildren();
+  if (mediaStage) {
+    const danglingSidebar = mediaStage.querySelector('#left-video-sidebar');
+    if (danglingSidebar) {
+      const anchor = document.getElementById('left-audio-sidebar') || document.getElementById('left-hierarchy');
+      const leftPane = document.getElementById('pane-left');
+      if (anchor?.parentElement) anchor.after(danglingSidebar);
+      else if (leftPane) leftPane.appendChild(danglingSidebar);
+      danglingSidebar.hidden = !document.getElementById('view-video')?.classList.contains('active');
+    }
+    mediaStage.classList.remove('has-media-deck', 'is-fullscreen-layout', 'playlist-hidden');
+    mediaStage.replaceChildren();
+  }
   bsList.innerHTML = '';
   demoList.innerHTML = '';
 
@@ -754,7 +786,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
         exportSelect.className = 'video-export-select';
         exportSelect.setAttribute('aria-label', t('video.export'));
         exportSelect.title = t('video.export');
-        const fillExportOptions = (hasAudio) => {
+        const fillExportOptions = (hasAudio, hasSubs = false) => {
           exportSelect.innerHTML = '';
           const opts = [
             ['', `${t('video.export')}…`],
@@ -764,6 +796,11 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
             ['frames-zip', t('video.exportFramesZip')],
           ];
           if (hasAudio) opts.splice(3, 0, ['wav', t('video.exportWav')]);
+          if (hasSubs) {
+            opts.push(['srt', 'Subtitles (.SRT)']);
+            opts.push(['vtt', 'Subtitles (.VTT)']);
+            opts.push(['plot-transcript', 'PLOTTranscript (.JSON)']);
+          }
           for (const [val, label] of opts) {
             const o = document.createElement('option');
             o.value = val;
@@ -772,7 +809,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           }
           exportSelect.value = '';
         };
-        fillExportOptions(canAudio);
+        fillExportOptions(canAudio, false);
 
         const audioChSelect = document.createElement('select');
         audioChSelect.className = 'video-ch-select';
@@ -820,9 +857,39 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
         playlistToggleBtn.className = 'btn compact icon-btn';
         playlistToggleBtn.title = t('video.toggleList');
         playlistToggleBtn.setAttribute('aria-label', t('video.toggleList'));
-        playlistToggleBtn.setAttribute('aria-pressed', 'false');
+        playlistToggleBtn.setAttribute('aria-pressed', 'true');
         playlistToggleBtn.innerHTML = '<svg class="ic"><use href="#i-list"/></svg>';
+        const fsTarget = mediaStage || strList;
         let playlistVisibleInFullscreen = true;
+        let leftPaneOpenState = !document.getElementById('workbench')?.classList.contains('no-left');
+        const syncListToggleBtn = (visible) => {
+          const isOpen = Boolean(visible);
+          playlistToggleBtn.classList.toggle('active', isOpen);
+          playlistToggleBtn.setAttribute('aria-pressed', String(isOpen));
+        };
+        const syncPlaylistHiddenState = (hidden) => {
+          const nextHidden = Boolean(hidden);
+          const inFs = isFullscreen || document.fullscreenElement === fsTarget;
+          if (inFs) {
+            fsTarget.classList.toggle('playlist-hidden', nextHidden);
+            playlistVisibleInFullscreen = !nextHidden;
+            syncListToggleBtn(!nextHidden);
+          } else {
+            fsTarget.classList.remove('playlist-hidden');
+            syncListToggleBtn(leftPaneOpenState);
+          }
+        };
+        syncListToggleBtn(leftPaneOpenState);
+        const onLeftPaneChanged = (ev) => {
+          if (typeof ev?.detail?.open === 'boolean') {
+            leftPaneOpenState = ev.detail.open;
+            if (!(isFullscreen || document.fullscreenElement === fsTarget)) {
+              syncListToggleBtn(leftPaneOpenState);
+            }
+          }
+        };
+        window.addEventListener('rdk-pg:left-pane-changed', onLeftPaneChanged);
+        cleanups.push(() => window.removeEventListener('rdk-pg:left-pane-changed', onLeftPaneChanged));
 
         const cancelExportBtn = document.createElement('button');
         cancelExportBtn.type = 'button';
@@ -854,7 +921,85 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
         nativeVideoEl.controls = true;
         nativeVideoEl.playsInline = true;
         nativeVideoEl.hidden = true;
-        screen.append(canvasHost, nativeVideoEl);
+        const subtitleOverlay = document.createElement('div');
+        subtitleOverlay.className = 'str-subtitle-overlay';
+        subtitleOverlay.title = 'Drag to reposition · Double-click to reset';
+        subtitleOverlay.setAttribute('aria-label', 'Subtitle overlay (drag to reposition, double-click to reset)');
+        subtitleOverlay.hidden = true;
+        screen.append(canvasHost, nativeVideoEl, subtitleOverlay);
+
+        const subtitleBar = document.createElement('div');
+        subtitleBar.className = 'str-subtitle-bar';
+        let videoTextEnabled = Boolean(experimentalVideoText);
+        subtitleBar.hidden = !videoTextEnabled;
+
+        const subAsrSelect = document.createElement('select');
+        subAsrSelect.className = 'str-sub-select';
+        subAsrSelect.title = '1. Reconocimiento de voz (ASR): convierte el audio del video a texto';
+        subAsrSelect.setAttribute('aria-label', '1. Speech recognition model (ASR)');
+        const SUB_ASR_KEY = 'rdk.pg.subtitleAsr';
+        let selectedSubAsr = (() => {
+          try { return localStorage.getItem(SUB_ASR_KEY) || 'tinyasr'; } catch { return 'tinyasr'; }
+        })();
+        for (const asr of ASR_MODELS) {
+          const o = document.createElement('option');
+          o.value = asr.id;
+          o.textContent = `${asr.shortLabel} (${asr.approxSize})`;
+          subAsrSelect.appendChild(o);
+        }
+        if (![...subAsrSelect.options].some((o) => o.value === selectedSubAsr)) {
+          selectedSubAsr = 'tinyasr';
+        }
+        subAsrSelect.value = selectedSubAsr;
+
+        const subEngineSelect = document.createElement('select');
+        subEngineSelect.className = 'str-sub-select';
+        subEngineSelect.title = '2. Motor de traducción: traduce el texto transcrito al idioma elegido';
+        subEngineSelect.setAttribute('aria-label', '2. Translation engine');
+        const subTargetLang = 'es';
+        const SUB_ENGINE_KEY = 'rdk.pg.subtitleEngine';
+        let selectedSubEngine = (() => {
+          try { return localStorage.getItem(SUB_ENGINE_KEY) || ''; } catch { return ''; }
+        })();
+        for (const eng of SUBTITLE_ENGINES) {
+          const avail = getEngineAvailability(eng.id, { sourceLang: 'en', targetLang: subTargetLang });
+          const o = document.createElement('option');
+          o.value = eng.id;
+          const statusTag = avail.available
+            ? eng.approxSize
+            : (avail.reason === 'firefox-unexposed' ? 'Chrome/Edge only' : 'N/A');
+          o.textContent = `${eng.shortLabel} (${statusTag})`;
+          if (!avail.available) o.disabled = true;
+          subEngineSelect.appendChild(o);
+        }
+        if (!selectedSubEngine || ![...subEngineSelect.options].some((o) => o.value === selectedSubEngine && !o.disabled)) {
+          const firstAvail = [...subEngineSelect.options].find((o) => !o.disabled);
+          selectedSubEngine = firstAvail ? firstAvail.value : 'bergamot';
+        }
+        subEngineSelect.value = selectedSubEngine;
+
+        const subModeSelect = document.createElement('select');
+        subModeSelect.className = 'str-sub-select';
+        subModeSelect.title = '3. Idioma mostrado en los subtítulos';
+        subModeSelect.setAttribute('aria-label', '3. Subtitle display language');
+        for (const [val, label] of [['es', 'ES'], ['en', 'EN'], ['both', 'EN+ES']]) {
+          const o = document.createElement('option');
+          o.value = val;
+          o.textContent = label;
+          subModeSelect.appendChild(o);
+        }
+        subModeSelect.value = 'es';
+
+        const subRunBtn = document.createElement('button');
+        subRunBtn.type = 'button';
+        subRunBtn.className = 'btn compact str-sub-btn';
+        subRunBtn.textContent = 'CC · Translate';
+
+        const subStatusEl = document.createElement('span');
+        subStatusEl.className = 'str-sub-status';
+        subStatusEl.textContent = 'Experimental';
+
+        subtitleBar.append(subAsrSelect, subEngineSelect, subModeSelect, subRunBtn, subStatusEl);
 
         const controls = document.createElement('div');
         controls.className = 'str-controls';
@@ -955,15 +1100,28 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
 
         controls.append(scrubRow, transportRow);
         screen.appendChild(controls);
-        deck.append(deckHead, screen);
+        deck.append(deckHead, screen, subtitleBar);
 
         let controlsHideTimer = null;
+        const syncControlsHeightVar = () => {
+          const h = controls.hidden
+            ? 0
+            : Math.max(0, Math.round(controls.getBoundingClientRect().height || controls.offsetHeight || 0));
+          deck.style.setProperty('--str-controls-h', `${h || 82}px`);
+        };
+        let controlsResizeObs = null;
+        if (typeof ResizeObserver === 'function') {
+          controlsResizeObs = new ResizeObserver(syncControlsHeightVar);
+          controlsResizeObs.observe(controls);
+        }
         const showDeckControls = () => {
           deck.classList.remove('controls-hidden');
+          syncControlsHeightVar();
           if (controlsHideTimer) clearTimeout(controlsHideTimer);
           controlsHideTimer = null;
         };
         const scheduleDeckControlsHide = () => {
+          syncControlsHeightVar();
           if (isCoarsePointer || deck.matches(':focus-within')) return;
           if (deck.matches(':hover')) return;
           if (controlsHideTimer) clearTimeout(controlsHideTimer);
@@ -973,6 +1131,55 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
             }
           }, 2200);
         };
+        const subDragOffset = { dx: 0, dy: 0 };
+        let subDragState = null;
+        const applySubtitleOffset = () => {
+          const sw = screen.clientWidth || 320;
+          const sh = screen.clientHeight || 240;
+          const maxDx = Math.max(24, sw * 0.42);
+          const minDy = -Math.max(40, sh - 96);
+          const maxDy = 48;
+          subDragOffset.dx = Math.max(-maxDx, Math.min(maxDx, subDragOffset.dx));
+          subDragOffset.dy = Math.max(minDy, Math.min(maxDy, subDragOffset.dy));
+          subtitleOverlay.style.setProperty('--sub-dx', `${Math.round(subDragOffset.dx)}px`);
+          subtitleOverlay.style.setProperty('--sub-dy', `${Math.round(subDragOffset.dy)}px`);
+        };
+        subtitleOverlay.addEventListener('pointerdown', (ev) => {
+          if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+          ev.stopPropagation();
+          showDeckControls();
+          subDragState = {
+            pointerId: ev.pointerId,
+            startX: ev.clientX,
+            startY: ev.clientY,
+            origDx: subDragOffset.dx,
+            origDy: subDragOffset.dy,
+          };
+          subtitleOverlay.classList.add('is-dragging');
+          try { subtitleOverlay.setPointerCapture?.(ev.pointerId); } catch { /* ignore */ }
+        });
+        subtitleOverlay.addEventListener('pointermove', (ev) => {
+          if (!subDragState || ev.pointerId !== subDragState.pointerId) return;
+          subDragOffset.dx = subDragState.origDx + (ev.clientX - subDragState.startX);
+          subDragOffset.dy = subDragState.origDy + (ev.clientY - subDragState.startY);
+          applySubtitleOffset();
+        });
+        const endSubtitleDrag = (ev) => {
+          if (!subDragState || (ev && ev.pointerId !== subDragState.pointerId)) return;
+          try { subtitleOverlay.releasePointerCapture?.(subDragState.pointerId); } catch { /* ignore */ }
+          subDragState = null;
+          subtitleOverlay.classList.remove('is-dragging');
+          scheduleDeckControlsHide();
+        };
+        subtitleOverlay.addEventListener('pointerup', endSubtitleDrag);
+        subtitleOverlay.addEventListener('pointercancel', endSubtitleDrag);
+        subtitleOverlay.addEventListener('click', (ev) => ev.stopPropagation());
+        subtitleOverlay.addEventListener('dblclick', (ev) => {
+          ev.stopPropagation();
+          subDragOffset.dx = 0;
+          subDragOffset.dy = 0;
+          applySubtitleOffset();
+        });
         const onDeckPointerEnter = () => {
           showDeckControls();
           scheduleDeckControlsHide();
@@ -992,9 +1199,14 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
         deckHead.addEventListener('pointerenter', showDeckControls);
         deckHead.addEventListener('focusin', showDeckControls);
         deckHead.addEventListener('pointerleave', () => scheduleDeckControlsHide());
-        requestAnimationFrame(() => scheduleDeckControlsHide());
+        requestAnimationFrame(() => {
+          syncControlsHeightVar();
+          scheduleDeckControlsHide();
+        });
         cleanups.push(() => {
           if (controlsHideTimer) clearTimeout(controlsHideTimer);
+          controlsResizeObs?.disconnect();
+          controlsResizeObs = null;
           deck.removeEventListener('pointerenter', onDeckPointerEnter);
           deck.removeEventListener('pointermove', onDeckPointerMove);
           deck.removeEventListener('pointerleave', onDeckPointerLeave);
@@ -1008,6 +1220,22 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
         playlist.className = 'video-playlist';
         playlist.setAttribute('aria-label', 'Video list');
         const rowEls = [];
+        const rowSubEls = [];
+        const rowDurEls = [];
+        const subtitleCuesByKey = new Map();
+        let subtitleBusy = false;
+        let subAbortController = null;
+        let forceAsrOnNextRun = false;
+        let warmProbeTimer = null;
+        const subtitleGlossary = config?.subtitles?.glossary || config?.ui_and_video?.glossary || null;
+        cleanups.push(() => {
+          subAbortController?.abort();
+          subAbortController = null;
+          if (warmProbeTimer) {
+            clearTimeout(warmProbeTimer);
+            warmProbeTimer = null;
+          }
+        });
 
         const SHARED_VOL_KEY = 'rdk.pg.audioVol';
         const readSharedVolume = () => {
@@ -1158,6 +1386,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
                       frameNo: fast.frameNo ?? 0,
                       totalFrames: fast.totalFrames || v.frameCount || 1,
                       fps: fast.fps || v.fps || 15,
+                      isFast: true,
                     };
                   }
                 }
@@ -1167,6 +1396,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
               try {
                 const bs = await bgSession.readVideoFrameBytes(v, idx);
                 if (bs?.bytes?.length) {
+                  syncVideoMetaFromDecode(v, videos.indexOf(v), bs.totalFrames, bs.fps, false);
                   const dec = await workerPool.decodeMdecBs(bs.bytes, {
                     width: bs.width,
                     height: bs.height,
@@ -1188,6 +1418,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
               } catch { /* fall back to session decoder */ }
             }
             const raw = await bgSession.decodeVideoFrame(v, idx);
+            if (raw) syncVideoMetaFromDecode(v, videos.indexOf(v), raw.totalFrames, raw.fps, Boolean(raw.fastProbe));
             if (!raw) return null;
             let entry = null;
             if (raw.rgba?.length && raw.width && raw.height) {
@@ -1268,6 +1499,89 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
             lastScrubPct = pctStr;
             scrub.style.setProperty('--seek-progress', pctStr);
           }
+          if (videoTextEnabled && activeVideo) {
+            const vKey = getVideoKey(activeVideo, activeIdx);
+            const cues = subtitleCuesByKey.get(vKey);
+            const activeCue = cues ? findActiveCue(cues, (idx / fps) * 1000) : null;
+            if (activeCue) {
+              const mode = subModeSelect.value || 'es';
+              const trEntry = activeCue.translations?.[`${subTargetLang}:${selectedSubEngine}`]
+                || activeCue.translations?.[subTargetLang];
+              const trText = typeof trEntry === 'string' ? trEntry : (trEntry?.text || '');
+              const enText = activeCue.text || '';
+              let line = '';
+              if (mode === 'en') line = enText;
+              else if (mode === 'both') line = trText ? `${enText}\n${trText}` : enText;
+              else line = trText || enText;
+              subtitleOverlay.textContent = line;
+              subtitleOverlay.hidden = !line;
+            } else {
+              subtitleOverlay.hidden = true;
+            }
+          } else {
+            subtitleOverlay.hidden = true;
+          }
+        };
+
+        const emitVideoSelection = (v) => {
+          if (typeof onSelectMedia !== 'function' || !v) return;
+          const res = (v.width && v.height) ? `${v.width}×${v.height}` : '—';
+          const fpsLabel = v.fps ? `${v.fps}` : '—';
+          const framesLabel = v.frameCount ? String(v.frameCount) : '—';
+          const durLabel = v.durationS ? `${v.durationS}s` : (v.frameCount && v.fps ? `${(v.frameCount / v.fps).toFixed(2)}s` : '—');
+          const audioLabel = (v.audioSectors || 0) > 0
+            ? `${v.stereo ? 'Stereo' : 'Mono'}${v.sampleRate ? ` · ${v.sampleRate} Hz` : ''}`
+            : 'None';
+          const sizeLabel = v.size ? `${(v.size / (1024 * 1024)).toFixed(2)} MB` : '—';
+          onSelectMedia([
+            ['Type', 'FMV Video (.STR)'],
+            ['Name', v.name || v.path || 'video.str'],
+            ['Resolution', res],
+            ['FPS', fpsLabel],
+            ['Frames', framesLabel],
+            ['Duration', durLabel],
+            ['Audio', audioLabel],
+            ['Size', sizeLabel],
+          ]);
+        };
+
+        const syncVideoMetaFromDecode = (v, vIdx, nextTotal, nextFps, isFast = false) => {
+          if (!v || isFast) return;
+          const tf = Number(nextTotal || 0);
+          const nf = Number(nextFps || 0);
+          let changed = false;
+          if (tf > 0 && tf !== Number(v.frameCount || 0)) {
+            v.frameCount = tf;
+            changed = true;
+          }
+          if (nf > 0 && nf !== Number(v.fps || 0)) {
+            v.fps = nf;
+            changed = true;
+          }
+          if (v.fastProbe) {
+            v.fastProbe = false;
+            changed = true;
+          }
+          if (changed && v.frameCount && v.fps) {
+            v.durationS = +(v.frameCount / v.fps).toFixed(2);
+            if (rowSubEls[vIdx]) rowSubEls[vIdx].textContent = describeVideo(v);
+            if (rowDurEls[vIdx]) rowDurEls[vIdx].textContent = v.durationS ? `${v.durationS}s` : `${v.frameCount}f`;
+          }
+          if (v === activeVideo && changed) {
+            fps = Number(v.fps || fps || 15);
+            totalFrames = Number(v.frameCount || totalFrames || 1);
+            totalDur = v.durationS || totalFrames / fps;
+            scrub.max = String(Math.max(0, totalFrames - 1));
+            deckMeta.textContent = describeVideo(v);
+            if (currentIdx >= totalFrames) {
+              currentIdx = Math.max(0, totalFrames - 1);
+              setScrubValue(currentIdx);
+            }
+            lastDurTimeText = '';
+            lastCounterText = '';
+            updateReadout(currentIdx);
+            emitVideoSelection(v);
+          }
         };
 
         const drawFrameEntry = (entry, idx, { skipHud = false } = {}) => {
@@ -1330,6 +1644,9 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
             restoreDeckFromPip();
             return;
           }
+          if (isFullscreen || document.fullscreenElement === fsTarget) {
+            await setFullscreenState(false);
+          }
           pipOpen = true;
           pipBtn.classList.add('active');
           pipBtn.setAttribute('aria-pressed', 'true');
@@ -1371,7 +1688,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
         };
 
         const syncFullscreenIcon = () => {
-          const active = isFullscreen || document.fullscreenElement === strList;
+          const active = isFullscreen || document.fullscreenElement === fsTarget;
           fullscreenBtn.classList.toggle('active', active);
           fullscreenBtn.setAttribute('aria-pressed', String(active));
           const lbl = active ? t('video.exitFullscreen') : t('video.fullscreen');
@@ -1384,43 +1701,109 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           }
         };
 
+        const getLeftVideoSidebar = () => document.getElementById('left-video-sidebar');
+
+        const rescueLeftVideoSidebar = () => {
+          const leftVideoSidebar = getLeftVideoSidebar();
+          if (!leftVideoSidebar) return;
+          if (leftVideoSidebar.parentElement === mediaStage) {
+            const leftVideoAnchorPrev = document.getElementById('left-audio-sidebar') || document.getElementById('left-hierarchy');
+            const leftPaneEl = document.getElementById('pane-left');
+            if (leftVideoAnchorPrev?.parentElement) {
+              leftVideoAnchorPrev.after(leftVideoSidebar);
+            } else if (leftPaneEl) {
+              leftPaneEl.appendChild(leftVideoSidebar);
+            }
+            leftVideoSidebar.hidden = !document.getElementById('view-video')?.classList.contains('active');
+          }
+        };
+
+        const restoreDeckFromFullscreen = () => {
+          deck.classList.remove('is-fullscreen');
+          fsTarget.classList.remove('is-fullscreen-layout', 'playlist-hidden');
+          rescueLeftVideoSidebar();
+          if (!getLeftVideoSidebar() && playlist.parentElement !== strList && strList.isConnected) {
+            strList.appendChild(playlist);
+          }
+          if (mediaStage && deck.parentElement !== mediaStage && !pipOpen) {
+            mediaStage.insertBefore(deck, deckPlaceholder.parentElement === mediaStage ? deckPlaceholder : null);
+          } else if (!mediaStage && deck.parentElement === strList && deckPlaceholder.parentElement) {
+            deckPlaceholder.after(deck);
+          }
+          requestAnimationFrame(() => {
+            syncControlsHeightVar();
+            applySubtitleOffset();
+          });
+        };
+
+        const mountSidebarIntoFullscreenStage = () => {
+          if (!mediaStage) return;
+          if (deck.parentElement !== mediaStage) {
+            mediaStage.insertBefore(deck, mediaStage.firstChild);
+          }
+          const leftVideoSidebar = getLeftVideoSidebar();
+          if (leftVideoSidebar) {
+            leftVideoSidebar.hidden = false;
+            leftVideoSidebar.removeAttribute('hidden');
+            if (leftVideoSidebar.parentElement !== mediaStage) {
+              mediaStage.appendChild(leftVideoSidebar);
+            }
+          } else if (playlist.parentElement !== mediaStage) {
+            mediaStage.appendChild(playlist);
+          }
+        };
+
+        const applyFullscreenActiveClasses = () => {
+          isFullscreen = true;
+          mountSidebarIntoFullscreenStage();
+          deck.classList.add('is-fullscreen');
+          fsTarget.classList.add('is-fullscreen-layout');
+          fsTarget.classList.toggle('playlist-hidden', !playlistVisibleInFullscreen);
+          syncListToggleBtn(playlistVisibleInFullscreen);
+          syncFullscreenIcon();
+          requestAnimationFrame(() => {
+            syncControlsHeightVar();
+            applySubtitleOffset();
+          });
+        };
+
         const setFullscreenState = async (open) => {
           const next = Boolean(open);
           if (next) {
             if (pipOpen) await setPipState(false);
-            playlistVisibleInFullscreen = !strList.classList.contains('playlist-hidden');
-            if (strList.requestFullscreen) {
-              try {
-                await strList.requestFullscreen();
-                isFullscreen = true;
-                deck.classList.add('is-fullscreen');
-                strList.classList.add('is-fullscreen-layout');
-                syncFullscreenIcon();
-                return;
-              } catch { /* fall through to CSS fullscreen */ }
+            if (!mediaStage && deck.parentElement !== strList) {
+              strList.insertBefore(deck, strList.firstChild);
             }
-            isFullscreen = true;
-            deck.classList.add('is-fullscreen');
-            strList.classList.add('is-fullscreen-layout');
-            syncFullscreenIcon();
+            applyFullscreenActiveClasses();
+            if (fsTarget.requestFullscreen && document.fullscreenElement !== fsTarget) {
+              try {
+                await fsTarget.requestFullscreen();
+                if (document.fullscreenElement === fsTarget || isFullscreen) {
+                  applyFullscreenActiveClasses();
+                }
+              } catch {
+                // Keep CSS fullscreen fallback active cleanly when native requestFullscreen is blocked.
+              }
+            }
           } else {
-            if (document.fullscreenElement === strList && document.exitFullscreen) {
+            isFullscreen = false;
+            restoreDeckFromFullscreen();
+            syncListToggleBtn(leftPaneOpenState);
+            syncFullscreenIcon();
+            if (document.fullscreenElement === fsTarget && document.exitFullscreen) {
               try { await document.exitFullscreen(); } catch { /* ignore */ }
             }
-            isFullscreen = false;
-            deck.classList.remove('is-fullscreen');
-            strList.classList.remove('is-fullscreen-layout');
-            if (playlistVisibleInFullscreen) strList.classList.remove('playlist-hidden');
-            syncFullscreenIcon();
           }
         };
 
         const onFsChange = () => {
-          const nativeFs = document.fullscreenElement === strList;
-          if (!nativeFs && isFullscreen && strList.requestFullscreen) {
+          const nativeFs = document.fullscreenElement === fsTarget;
+          if (nativeFs) {
+            applyFullscreenActiveClasses();
+          } else if (isFullscreen && fsTarget.requestFullscreen) {
             isFullscreen = false;
-            deck.classList.remove('is-fullscreen');
-            strList.classList.remove('is-fullscreen-layout');
+            restoreDeckFromFullscreen();
+            syncListToggleBtn(leftPaneOpenState);
           }
           syncFullscreenIcon();
         };
@@ -1441,7 +1824,12 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           stopPlayback();
           document.removeEventListener('fullscreenchange', onFsChange);
           window.removeEventListener('rdk-pg:volume-change', onSharedVolumeChange);
-          if (isFullscreen) void setFullscreenState(false);
+          isFullscreen = false;
+          restoreDeckFromFullscreen();
+          fsTarget.classList.remove('playlist-hidden', 'is-fullscreen-layout');
+          if (document.fullscreenElement === fsTarget && document.exitFullscreen) {
+            document.exitFullscreen().catch(() => {});
+          }
           if (pipOpen) void setPipState(false);
           inFlightFrames.clear();
           if (deck.parentElement === document.body) deck.remove();
@@ -1685,7 +2073,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           return true;
         };
 
-        const startPlayback = async () => {
+        const startPlayback = async ({ allowRestartFromEnd = true } = {}) => {
           if (!activeVideo || isNativeMode || playing) return;
           const seqAtStart = loadSeq;
           const pSeqAtStart = ++playSeq;
@@ -1694,16 +2082,21 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           setBuffering(true);
 
           if (currentIdx >= totalFrames - 1) {
+            if (!allowRestartFromEnd && !looping) {
+              stopPlayback();
+              await showFrame(Math.max(0, totalFrames - 1), seqAtStart);
+              return;
+            }
             currentIdx = 0;
             await showFrame(0, seqAtStart, pSeqAtStart);
             if (seqAtStart !== loadSeq || pSeqAtStart !== playSeq) return;
           }
 
-          const a = await ensureAudio();
-          if (seqAtStart !== loadSeq || pSeqAtStart !== playSeq) return;
-
-          // Pre-buffer a small contiguous window so audio and video launch in sync on mobile.
-          const ready = await prebufferFrames(currentIdx, PREBUFFER_FRAMES, seqAtStart, pSeqAtStart);
+          const launchPrebuffer = Math.min(PREBUFFER_FRAMES, frameCache.has(currentIdx) ? 2 : 3);
+          const [a, ready] = await Promise.all([
+            ensureAudio(),
+            prebufferFrames(currentIdx, launchPrebuffer, seqAtStart, pSeqAtStart),
+          ]);
           if (!ready || seqAtStart !== loadSeq || pSeqAtStart !== playSeq) return;
 
           setBuffering(false);
@@ -1711,9 +2104,13 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           if (startEntry) drawFrameEntry(startEntry, currentIdx);
 
           if (a) {
-            a.currentTime = currentIdx / fps;
+            const maxAudioS = Number.isFinite(a.duration) && a.duration > 0
+              ? Math.max(0, a.duration - 0.05)
+              : (totalDur > 0 ? Math.max(0, totalDur - 0.05) : Infinity);
+            const seekAudioS = Math.max(0, Math.min(maxAudioS, currentIdx / fps));
+            a.currentTime = seekAudioS;
             applyAudioPrefs(a);
-            a.play().catch(() => {});
+            if (seekAudioS < maxAudioS) a.play().catch(() => {});
           }
 
           let startMs = performance.now() - ((currentIdx / fps) * 1000) / playbackRate;
@@ -1740,7 +2137,8 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
             }
 
             let target = Math.floor(elapsedS * fps);
-            const reachedEnd = audioEnded || (target >= totalFrames && (!audioActive || a.paused || elapsedS >= totalDur));
+            const reachedEnd = (audioEnded && target >= totalFrames - 2)
+              || (target >= totalFrames && (!audioActive || a.paused || audioEnded || elapsedS >= totalDur));
 
             if (reachedEnd) {
               if (looping) {
@@ -1836,6 +2234,9 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           const v = videos[safeIdx];
           if (!v) return;
           const seq = ++loadSeq;
+          subAbortController?.abort();
+          subAbortController = null;
+          forceAsrOnNextRun = false;
           stopPlayback();
           activeIdx = safeIdx;
           activeVideo = v;
@@ -1849,6 +2250,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           rowEls.forEach((el, i) => el.classList.toggle('active', i === safeIdx));
           deckTitle.textContent = v.name || v.path || 'video.str';
           deckMeta.textContent = describeVideo(v);
+          emitVideoSelection(v);
           const hasEmbeddedAudio = canAudio && (v.audioSectors || 0) > 0;
           selectedExternalAudio = null;
           selectedAudioCh = null;
@@ -1985,7 +2387,28 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           lastCounterText = '';
           setScrubValue(0);
           scrub.setAttribute('aria-label', `${v.name || 'video'} frame`);
+          const existingCues = subtitleCuesByKey.get(key);
+          subStatusEl.textContent = existingCues?.length ? `${existingCues.length} cues` : 'Experimental';
+          fillExportOptions(hasActiveAudioSource(v), Boolean(existingCues?.length));
           await showFrame(0, seq);
+          if (v.fastProbe && seq === loadSeq && !playing) {
+            if (warmProbeTimer) clearTimeout(warmProbeTimer);
+            const warmKey = key;
+            warmProbeTimer = setTimeout(() => {
+              warmProbeTimer = null;
+              if (seq !== loadSeq || !v.fastProbe) return;
+              const warmCall = typeof bgSession.readVideoFrameBytes === 'function'
+                ? bgSession.readVideoFrameBytes(v, Math.min(1, Math.max(0, totalFrames - 1)))
+                : (canFrame ? bgSession.decodeVideoFrame(v, Math.min(1, Math.max(0, totalFrames - 1))) : null);
+              if (warmCall?.then) {
+                warmCall.then((res) => {
+                  if (seq !== loadSeq || !res) return;
+                  syncVideoMetaFromDecode(v, safeIdx, res.totalFrames, res.fps, false);
+                }).catch(() => {});
+              }
+              void warmKey;
+            }, 140);
+          }
           if (autoPlay && seq === loadSeq) startPlayback();
         };
 
@@ -1993,13 +2416,14 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
         nextBtn.addEventListener('click', () => selectVideo(activeIdx + 1));
         playBtn.addEventListener('click', togglePlay);
         canvasHost.addEventListener('click', togglePlay);
-        fullscreenBtn.addEventListener('click', () => { void setFullscreenState(!(isFullscreen || document.fullscreenElement === strList)); });
+        fullscreenBtn.addEventListener('click', () => { void setFullscreenState(!(isFullscreen || document.fullscreenElement === fsTarget)); });
         pipBtn.addEventListener('click', () => { void setPipState(!pipOpen); });
         playlistToggleBtn.addEventListener('click', () => {
-          const hidden = strList.classList.toggle('playlist-hidden');
-          playlistToggleBtn.classList.toggle('active', hidden);
-          playlistToggleBtn.setAttribute('aria-pressed', String(hidden));
-          playlistVisibleInFullscreen = !hidden;
+          if (isFullscreen || document.fullscreenElement === fsTarget) {
+            syncPlaylistHiddenState(!fsTarget.classList.contains('playlist-hidden'));
+          } else {
+            window.dispatchEvent(new CustomEvent('rdk-pg:toggle-left-pane'));
+          }
         });
 
         loopBtn.addEventListener('click', () => {
@@ -2062,6 +2486,140 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           if (audioEl && !audioEl.paused) audioEl.pause();
         };
 
+        const setSubtitleRunningUi = (running) => {
+          subtitleBusy = Boolean(running);
+          subRunBtn.textContent = running ? 'Stop' : 'CC · Translate';
+          subRunBtn.classList.toggle('active', Boolean(running));
+          subRunBtn.disabled = false;
+          subAsrSelect.disabled = Boolean(running);
+        };
+
+        const runSubtitleTranslation = async ({ forceRetranscribe = false } = {}) => {
+          if (subtitleBusy) {
+            subAbortController?.abort();
+            return;
+          }
+          if (!activeVideo) return;
+          const v = activeVideo;
+          const vKey = getVideoKey(v, activeIdx);
+          const asrModelId = subAsrSelect.value || 'tinyasr';
+          const engId = subEngineSelect.value || 'bergamot';
+          selectedSubAsr = asrModelId;
+          selectedSubEngine = engId;
+          try { localStorage.setItem(SUB_ASR_KEY, asrModelId); } catch { /* ignore */ }
+          try { localStorage.setItem(SUB_ENGINE_KEY, engId); } catch { /* ignore */ }
+          const avail = getEngineAvailability(engId, { sourceLang: 'en', targetLang: subTargetLang });
+          if (!avail.available) {
+            subStatusEl.textContent = avail.reason === 'firefox-unexposed'
+              ? 'Firefox: use Bergamot'
+              : 'Engine unavailable';
+            return;
+          }
+
+          const shouldRetranscribe = forceRetranscribe || forceAsrOnNextRun;
+          forceAsrOnNextRun = false;
+          const controller = new AbortController();
+          subAbortController = controller;
+          setSubtitleRunningUi(true);
+
+          try {
+            let cues = !shouldRetranscribe ? subtitleCuesByKey.get(vKey) : null;
+            if (!cues?.length) {
+              if (!hasActiveAudioSource(v)) {
+                throw new Error('No audio track found in this video.');
+              }
+              subStatusEl.textContent = 'Extracting audio…';
+              await ensureAudio({ requireBlob: true });
+              if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+              if (!audioBlob) throw new Error('Audio WAV export unavailable.');
+
+              cues = await streamTranscribeAndTranslateAudioBlob(audioBlob, {
+                asrModelId,
+                engineId: engId,
+                getEngineId: () => selectedSubEngine,
+                sourceLang: 'en',
+                targetLang: subTargetLang,
+                prioritySec: currentIdx / Math.max(1, fps),
+                glossary: subtitleGlossary,
+                signal: controller.signal,
+                onStatus: (msg) => {
+                  if (!controller.signal.aborted && activeVideo === v) {
+                    subStatusEl.textContent = msg;
+                  }
+                },
+                onCuesUpdate: (accumulated) => {
+                  if (controller.signal.aborted || activeVideo !== v) return;
+                  subtitleCuesByKey.set(vKey, accumulated);
+                  fillExportOptions(hasActiveAudioSource(v), accumulated.length > 0);
+                  updateReadout(currentIdx);
+                },
+              });
+              if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+              subtitleCuesByKey.set(vKey, cues);
+            } else {
+              await translateCues(cues, {
+                engineId: selectedSubEngine || engId,
+                sourceLang: 'en',
+                targetLang: subTargetLang,
+                glossary: subtitleGlossary,
+                signal: controller.signal,
+                onStatus: (msg) => {
+                  if (!controller.signal.aborted && activeVideo === v) {
+                    subStatusEl.textContent = msg;
+                  }
+                },
+              });
+            }
+            if (activeVideo !== v) return;
+            if (!cues.length) {
+              subStatusEl.textContent = 'No speech detected';
+              return;
+            }
+            subStatusEl.textContent = `${cues.length} cues · ${asrModelId} · ${selectedSubEngine}`;
+            fillExportOptions(hasActiveAudioSource(v), true);
+            updateReadout(currentIdx);
+          } catch (err) {
+            if (err?.name === 'AbortError') {
+              const partial = subtitleCuesByKey.get(vKey);
+              subStatusEl.textContent = partial?.length ? `${partial.length} cues (stopped)` : 'Stopped';
+            } else {
+              subStatusEl.textContent = err?.message || 'Subtitle error';
+            }
+          } finally {
+            if (subAbortController === controller) {
+              subAbortController = null;
+            }
+            setSubtitleRunningUi(false);
+          }
+        };
+
+        subRunBtn.addEventListener('click', () => { void runSubtitleTranslation({ forceRetranscribe: false }); });
+        subAsrSelect.addEventListener('change', () => {
+          selectedSubAsr = subAsrSelect.value || 'tinyasr';
+          try { localStorage.setItem(SUB_ASR_KEY, selectedSubAsr); } catch { /* ignore */ }
+          forceAsrOnNextRun = true;
+        });
+        subEngineSelect.addEventListener('change', () => {
+          selectedSubEngine = subEngineSelect.value || 'bergamot';
+          try { localStorage.setItem(SUB_ENGINE_KEY, selectedSubEngine); } catch { /* ignore */ }
+          if (subtitleBusy) {
+            updateReadout(currentIdx);
+            return;
+          }
+          if (activeVideo && subtitleCuesByKey.get(getVideoKey(activeVideo, activeIdx))?.length) {
+            void runSubtitleTranslation({ forceRetranscribe: false });
+          }
+        });
+        subModeSelect.addEventListener('change', () => updateReadout(currentIdx));
+
+        const onVideoTextToggle = (ev) => {
+          videoTextEnabled = Boolean(ev?.detail?.enabled);
+          subtitleBar.hidden = !videoTextEnabled;
+          updateReadout(currentIdx);
+        };
+        window.addEventListener('rdk-pg:video-text-toggle', onVideoTextToggle);
+        cleanups.push(() => window.removeEventListener('rdk-pg:video-text-toggle', onVideoTextToggle));
+
         const finishScrub = () => {
           if (!scrubbing) return;
           scrubbing = false;
@@ -2071,8 +2629,13 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           const resume = wasPlayingBeforeScrub;
           wasPlayingBeforeScrub = false;
           if (!resume) return;
+          if (idx >= totalFrames - 1 && !looping) {
+            stopPlayback();
+            void showFrame(totalFrames - 1);
+            return;
+          }
           stopPlayback();
-          void startPlayback();
+          void startPlayback({ allowRestartFromEnd: false });
         };
 
         scrub.addEventListener('pointerdown', beginScrub);
@@ -2150,9 +2713,30 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
             stopPlayback();
             if (action === 'wav') {
               deckMeta.textContent = `${t('video.exporting')} WAV…`;
-              await ensureAudio();
+              await ensureAudio({ requireBlob: true });
               if (exportAbortController.signal.aborted) throw new DOMException('Export cancelled.', 'AbortError');
               if (audioBlob) triggerBlobDownload(audioBlob, `${stem}.wav`);
+              deckMeta.textContent = t('video.exportDone');
+            } else if (action === 'srt' || action === 'vtt' || action === 'plot-transcript') {
+              const vKey = getVideoKey(activeVideo, activeIdx);
+              const cues = subtitleCuesByKey.get(vKey) || [];
+              if (!cues.length) throw new Error('Generate subtitles first.');
+              const exportLang = subModeSelect.value === 'en' ? '' : subTargetLang;
+              if (action === 'srt') {
+                const srt = cuesToSrt(cues, { lang: exportLang });
+                triggerBlobDownload(new Blob([srt], { type: 'application/x-subrip' }), `${stem}${exportLang ? `.${exportLang}` : ''}.srt`);
+              } else if (action === 'vtt') {
+                const vtt = cuesToVtt(cues, { lang: exportLang });
+                triggerBlobDownload(new Blob([vtt], { type: 'text/vtt' }), `${stem}${exportLang ? `.${exportLang}` : ''}.vtt`);
+              } else {
+                const db = cuesToPlotTranscriptDB(cues, {
+                  projectTitle: config?.name || config?.title || 'RDK.PG Video',
+                  videoRef: activeVideo.path || activeVideo.name || stem,
+                  sourceLang: 'en',
+                  glossary: subtitleGlossary,
+                });
+                triggerBlobDownload(new Blob([`${JSON.stringify(db, null, 2)}\n`], { type: 'application/json' }), `${stem}.plottranscript.json`);
+              }
               deckMeta.textContent = t('video.exportDone');
             } else if (action === 'png') {
               await exportCanvasToPng(canvasHost, `${stem}_${String(currentIdx).padStart(3, '0')}.png`);
@@ -2180,7 +2764,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
               const hasAudio = hasActiveAudioSource(targetVideo);
               if (hasAudio) {
                 deckMeta.textContent = `${t('video.exporting')} audio…`;
-                await ensureAudio();
+                await ensureAudio({ requireBlob: true });
                 if (exportAbortController.signal.aborted) throw new DOMException('Export cancelled.', 'AbortError');
               }
               const canWorkerI420 = Boolean(workerPool?.active && typeof bgSession.readVideoFrameBytes === 'function');
@@ -2216,7 +2800,7 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
               const hasAudio = hasActiveAudioSource(targetVideo);
               if (hasAudio) {
                 deckMeta.textContent = `${t('video.exporting')} audio…`;
-                await ensureAudio();
+                await ensureAudio({ requireBlob: true });
                 if (exportAbortController.signal.aborted) throw new DOMException('Export cancelled.', 'AbortError');
               }
               if (!workerPool?.active || typeof bgSession.readVideoFrameBytes !== 'function') {
@@ -2263,8 +2847,11 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
         });
 
         if (inspectBtn) {
-          inspectBtn.addEventListener('click', () => {
+          inspectBtn.addEventListener('click', async () => {
             stopPlayback();
+            if (isFullscreen || document.fullscreenElement === fsTarget) {
+              await setFullscreenState(false);
+            }
             const snap = document.createElement('canvas');
             snap.width = canvasHost.width;
             snap.height = canvasHost.height;
@@ -2300,11 +2887,12 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           row.append(icon, main, dur);
           row.addEventListener('click', () => selectVideo(idx));
           rowEls.push(row);
+          rowSubEls.push(sub);
+          rowDurEls.push(dur);
           playlist.appendChild(row);
         });
 
         strList.appendChild(playlist);
-        const mediaStage = document.getElementById('video-media-stage');
         if (mediaStage) {
           mediaStage.append(deck, deckPlaceholder);
           mediaStage.classList.add('has-media-deck');
@@ -2464,7 +3052,24 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
           card.addEventListener('click', async () => {
             let item = card._item;
             if (!item) item = await decodeCard(card, s, idx, media, sub);
+            if (typeof onSelectMedia === 'function') {
+              onSelectMedia([
+                ['Type', 'Bitstream Screen (.BS)'],
+                ['Name', s.name || s.path || 'screen.bs'],
+                ['Format', item?.meta || s.meta || bsMagic || '.BS'],
+              ]);
+            }
             if (item && typeof onInspectImage === 'function') {
+              const activeFsStage = document.getElementById('video-media-stage');
+              if (activeFsStage?.classList.contains('is-fullscreen-layout') || document.fullscreenElement === activeFsStage) {
+                if (document.fullscreenElement === activeFsStage && document.exitFullscreen) {
+                  try { await document.exitFullscreen(); } catch { /* ignore */ }
+                }
+                const fsExitBtn = activeFsStage?.querySelector('.video-deck-tools button[aria-pressed="true"][aria-label]');
+                if (fsExitBtn && activeFsStage.classList.contains('is-fullscreen-layout')) {
+                  fsExitBtn.click();
+                }
+              }
               const readyList = decodedList.filter(Boolean);
               onInspectImage(item, { list: readyList, index: Math.max(0, readyList.indexOf(item)) });
             }
@@ -2589,6 +3194,15 @@ export async function renderVideoUiView(containers, { session, config, objectUrl
         meta.textContent = demoCfg?.frame_bytes ? `${demoCfg.frame_bytes} B/frame` : 'Demo';
         info.append(title, meta);
         head.appendChild(info);
+        head.addEventListener('click', () => {
+          if (typeof onSelectMedia === 'function') {
+            onSelectMedia([
+              ['Type', 'Demo Input'],
+              ['Name', entry.name || entry.path || 'DEMO'],
+              ['Details', meta.textContent || 'Demo'],
+            ]);
+          }
+        });
 
         const viewer = document.createElement('div');
         viewer.className = 'demo-viewer';

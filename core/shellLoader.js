@@ -55,6 +55,7 @@ async function bootstrapShell() {
     await import('../app.js');
   } catch (err) {
     console.error('[RDK.PG] Shell bootstrap failed:', err);
+    document.documentElement.classList.remove('rdk-i18n-pending', 'rdk-boot-pending', 'rdk-boot-entering');
     const banner = document.getElementById('status-banner');
     if (banner) {
       banner.hidden = false;
